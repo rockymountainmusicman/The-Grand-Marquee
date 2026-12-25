@@ -46,12 +46,15 @@ private:
     int rows() const { return juce::jmax (1, (int) (paper().getHeight() / high)); }
     bool anySelected() const { return std::find (chosen.begin(), chosen.end(), true) != chosen.end(); }
 
-    void take();                                                    // fetch the song from the processor
+    void fetch();                                                   // fetch the song from the processor
     void fit();                                                     // show all of its keys, from the start
     void keep (Song before);                                        // an edit is done: remember how it was, and play the new one
     void undo (bool forward);
     void remove();
     void nudge (double beats, int keys);
+    void tidyUp();                                                  // puts the chosen notes, or all of them, on the grid
+    void replace (Song);                                            // another song in its place. Undo brings the old one back
+    void showSettings();
     void showTouch();
     void sound (int key, float touch);                              // hear the note you hold. key -1: let go
     void look (double newLeft, int newTop);
@@ -63,8 +66,8 @@ private:
     Song song, before; std::vector<bool> chosen; std::vector<Song> undos, redos; std::vector<double> lines; int version = -1;
     double left = 0, wide = 40; float high = 7; int top = 84; bool tall = false;
     Doing doing = Doing::nothing; int held = -1, sounding = -1; juce::Point<float> from; juce::Rectangle<float> mark; float shownAt = -1; bool playing = false; double touchFrom = 0;
-    juce::TextButton play { "Play" }, back { "Undo" }, moonlight { "Moonlight" }, load { "Open MIDI" }, store { "Save MIDI" }, height { "Taller" }, close { "Close" }, closer { "+" }, farther { "-" };
-    juce::ComboBox grid; juce::Slider touch; juce::ScrollBar bar { false };
+    juce::TextButton play { "Play" }, back { "Undo" }, moonlight { "Moonlight" }, load { "Open MIDI" }, store { "Save MIDI" }, height { "Taller" }, close { "Close" }, closer { "+" }, farther { "-" }, rec { "Record" }, fresh { "New" }, tidy { "Tidy" }, click { "Click" };
+    juce::ComboBox grid, beat; juce::Slider tempo, loud, swing; std::vector<Note> take; bool wasRecording = false; juce::Slider touch; juce::ScrollBar bar { false };
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SongView)

@@ -12,13 +12,15 @@ struct Note { double at = 0, length = 1; int key = 60; float touch = 0.6f; int t
 struct Song
 {
     struct Extra { double at; int track; juce::MidiMessage message; };          // everything that is not a note to play
-    juce::String name; std::vector<Note> notes; std::vector<Extra> extras; int tracks = 1; bool builtIn = false;
+    juce::String name; std::vector<Note> notes; std::vector<Extra> extras; int tracks = 1;
+    bool builtIn = false;                                                      // exactly as it comes with the plugin, so a session need not hold it
+    bool demo = false;                                                         // still our Moonlight, perhaps at another tempo: recording starts a new song
 
     double end() const { double e = 0; for (const auto& n : notes) e = juce::jmax (e, n.end()); return e; }
 
     static Song moonlightSonata()
     {
-        Song s; s.name = "Moonlight Sonata"; s.builtIn = true; const auto roll = moonlight();
+        Song s; s.name = "Moonlight Sonata"; s.builtIn = s.demo = true; const auto roll = moonlight();
         for (size_t i = 0; i < roll.size(); ++i)
         {
             const auto& e = roll[i];
@@ -30,8 +32,25 @@ struct Song
         return s;
     }
 
+    static Song fresh (double bpm, int beatsInBar) { Song s; s.name = "New Song"; s.setTempo (bpm); s.setBar (beatsInBar); return s; }
+
+    double tempo() const                                                        // the one it starts with
+    {
+        double bpm = 120, at = -1; for (const auto& e : extras) if (e.message.isTempoMetaEvent() && e.at < 0.001 && e.at >= at) { at = e.at; bpm = 60.0 / juce::jmax (0.01, e.message.getTempoSecondsPerQuarterNote()); }
+        return bpm;
+    }
+    void setTempo (double bpm)                                                  // tempo changes further on keep their proportion
+    {
+        const double by = bpm / tempo(); bool first = false;
+        for (auto& e : extras) if (e.message.isTempoMetaEvent()) { first |= e.at < 0.001; e.message = juce::MidiMessage::tempoMetaEvent (juce::jlimit (100000, 16000000, juce::roundToInt (e.message.getTempoSecondsPerQuarterNote() * 1.0e6 / by))); }
+        if (! first) extras.insert (extras.begin(), { 0.0, 0, juce::MidiMessage::tempoMetaEvent (juce::roundToInt (60000000.0 / bpm)) });
+        builtIn = false;
+    }
+    void setBar (int quarters) { extras.erase (std::remove_if (extras.begin(), extras.end(), [] (const Extra& e) { return e.message.isTimeSignatureMetaEvent(); }), extras.end()); extras.push_back ({ 0.0, 0, juce::MidiMessage::timeSignatureMetaEvent (quarters, 4) }); builtIn = false; }
+    double barLength (double at) const { const auto b = bars (at + 64); size_t i = 0; while (i + 2 < b.size() && b[i + 1] <= at + 0.001) ++i; return i + 1 < b.size() ? b[i + 1] - b[i] : 4.0; }
+
     // an empty answer means it worked
-    static juce::String read (juce::InputStream& in, const juce::String& name, Song& out)
+    static juce::String read (juce::InputStream& in, const juce::String& name, Song& out, bool mayBeEmpty = false)
     {
         juce::MidiFile file; if (! file.readFrom (in, true) || file.getNumTracks() == 0) return "This is not a MIDI file I can read.";
         const int format = file.getTimeFormat(); const bool clock = format < 0; if (format == 0) return "This MIDI file has no timing in it.";
@@ -52,7 +71,7 @@ struct Song
                 else if (m.isNoteOn()) s.notes.push_back ({ at, juce::jmax (0.01, (e->noteOffObject != nullptr ? e->noteOffObject->message.getTimeStamp() : last) * scale - at), m.getNoteNumber(), m.getFloatVelocity(), t, m.getChannel() });
             }
         }
-        if (s.notes.empty()) return "There are no notes in this MIDI file.";
+        if (s.notes.empty() && ! mayBeEmpty) return "There are no notes in this MIDI file.";
         out = std::move (s); return {};
     }
 
@@ -77,7 +96,7 @@ struct Song
     }
 
     juce::String toText() const { juce::MemoryOutputStream m; return write (m) ? m.getMemoryBlock().toBase64Encoding() : juce::String(); }
-    static bool fromText (const juce::String& text, const juce::String& name, Song& out) { juce::MemoryBlock b; if (! b.fromBase64Encoding (text)) return false; juce::MemoryInputStream in (b, false); return read (in, name, out).isEmpty(); }
+    static bool fromText (const juce::String& text, const juce::String& name, Song& out) { juce::MemoryBlock b; if (! b.fromBase64Encoding (text)) return false; juce::MemoryInputStream in (b, false); return read (in, name, out, true).isEmpty(); }
 
     std::vector<double> bars (double until) const                               // where the bar lines are
     {
@@ -94,7 +113,7 @@ struct Song
 struct Performance
 {
     struct Event { double beat; int order; juce::MidiMessage message; }; struct Tempo { double beat, bpm; };
-    std::vector<Event> events; std::vector<Tempo> tempos { { -1.0e9, 120.0 } }; double end = 0;
+    std::vector<Event> events; std::vector<Tempo> tempos { { -1.0e9, 120.0 } }; double end = 0; bool empty = false, demo = false;
 
     explicit Performance (const Song& song)
     {
@@ -120,7 +139,8 @@ struct Performance
         }
         std::stable_sort (events.begin(), events.end(), [] (const Event& a, const Event& b) { return a.beat != b.beat ? a.beat < b.beat : a.order < b.order; });
         std::stable_sort (tempos.begin(), tempos.end(), [] (const Tempo& a, const Tempo& b) { return a.beat < b.beat; });
-        end = song.end() + 0.5;
+        for (size_t i = 1; i < tempos.size() && tempos[i].beat < 0.001; ++i) tempos[0].bpm = tempos[i].bpm;       // the count-in goes at the first tempo
+        end = song.end() + 0.5; empty = song.notes.empty(); demo = song.demo;
     }
 };
 }

@@ -64,7 +64,7 @@ void MarqueeProcessor::prepareToPlay (double rate, int)
 {
     stopThread (4000);
     const bool sameRate = juce::exactlyEqual (rate, fs) && ready[0] >= 0;
-    fs = rate; show.prepare (rate); both.ensureSize (4096);
+    fs = rate; show.prepare (rate); box.prepare (rate); both.ensureSize (4096); mine.ensureSize (4096);
     for (int s = 0; s < 2; ++s)
         if (! sameRate || ready[(size_t) s] != wanted (s))
         {   // ready before the first note, also in a bounce. Twice, so nothing worked out for another rate stays behind
@@ -80,6 +80,7 @@ void MarqueeProcessor::run()
     std::array<int, 2> made { ready[0].load(), ready[1].load() };
     while (! threadShouldExit())
     {
+        { const bool done = recordDone.exchange (false); writeDown(); if (done) keepTake(); }
         { std::shared_ptr<const Performance> old; const juce::SpinLock::ScopedLockType sl (handLock); if (! nextRollNew) std::swap (old, nextRoll); }
         for (int s = 0; s < 2; ++s)
         {
@@ -104,12 +105,14 @@ Settings MarqueeProcessor::read()
     s.pattern = (int) next(); s.harmony = (int) next(); s.timing = (int) next();
     s.touch = next() / 100; s.hammer = next() / 100; s.knock = next() / 100; s.strings = next() / 100; s.age = next() / 100; s.release = next() / 100;
     s.bright = next(); s.width = next() / 100; s.room = next() / 100; s.level = juce::Decibels::decibelsToGain (next());
+    bool hosted = false;
     if (auto* head = getPlayHead())
         if (const auto at = head->getPosition())
         {
-            if (const auto b = at->getBpm()) s.bpm = juce::jlimit (20.0, 400.0, *b);
+            if (const auto b = at->getBpm()) { s.bpm = juce::jlimit (20.0, 400.0, *b); hosted = true; }
             if (const auto b = at->getPpqPosition()) { s.beat = *b; s.playing = at->getIsPlaying(); }
         }
+    if (! hosted && ! roll->demo) { s.bpm = juce::jlimit (20.0, 400.0, roll->tempos[rolling ? rollTempo : 0].bpm); if (rolling) { s.beat = rollBeat; s.playing = true; } }     // no DAW: our own tempo
     return s;
 }
 
@@ -153,9 +156,14 @@ void MarqueeProcessor::turnRoll (juce::MidiBuffer& out, int samples)
     bool edited = false;
     if (const juce::SpinLock::ScopedTryLockType sl (handLock); sl.isLocked() && nextRollNew) { std::swap (roll, nextRoll); nextRollNew = false; edited = true; }
     const bool want = rollWanted.load(), moved = rollMoved.exchange (false);
-    if (want && ! rolling) { rolling = true; const double from = rollFrom.load(); findPlace (out, from > 0 ? from : -0.3); }
-    else if (! want && rolling) { rolling = false; letGo (out); }
-    else if (rolling && (moved || edited)) { letGo (out); findPlace (out, moved ? rollFrom.load() : rollBeat); }
+    if (want && recordWanted.exchange (false))
+    {
+        if (recording.exchange (false)) { recordEnd = rollBeat; recordDone = true; }
+        letGo (out); rolling = true; recording = true; recordFrom = rollFrom.load(); findPlace (out, rollFrom.load() - countIn.load());
+    }
+    else if (want && ! rolling) { rolling = true; const double from = rollFrom.load(); findPlace (out, from > 0 ? from : -0.3); }
+    else if (! want && rolling) { rolling = false; letGo (out); if (recording) { recordEnd = rollBeat; recordDone = true; recording = false; } }
+    else if (rolling && (moved || edited)) { letGo (out); findPlace (out, moved && ! recording ? rollFrom.load() : rollBeat); }
     if (! rolling) return;
 
     const auto& e = roll->events; const auto& t = roll->tempos;
@@ -169,9 +177,70 @@ void MarqueeProcessor::turnRoll (juce::MidiBuffer& out, int samples)
             const auto& m = e[rollNext].message; if (m.isNoteOnOrOff()) { auto& holds = rollHolds[(size_t) m.getNoteNumber()]; if (m.isNoteOff() && ! holds) continue; holds = m.isNoteOn(); }
             out.addEvent (m, juce::jlimit (0, samples - 1, (int) (at + (e[rollNext].beat - rollBeat) / perSample)));
         }
-        at += (end - rollBeat) / perSample; rollBeat = end; if (! change) break;
+        if (at <= 0 && recording) capture (mine, rollBeat, perSample);
+        strike (rollBeat, end, at, perSample); at += (end - rollBeat) / perSample; rollBeat = end; if (! change) break;
     }
-    rollAt = juce::jmax (0.0, rollBeat); if (rollBeat > roll->end) { rolling = false; rollWanted = false; rollFrom = 0; rollAt = 0; letGo (out); }
+    rollAt = juce::jmax (0.0, rollBeat); if (rollBeat > roll->end && ! recording && ! roll->empty) { rolling = false; rollWanted = false; rollFrom = 0; rollAt = 0; letGo (out); }
+}
+
+// ---------------------------------------------------------------- the rhythm box and the recorder
+void MarqueeProcessor::strike (double from, double to, double at, double perSample)
+{
+    auto put = [&] (double when, Drum drum, float touch) { if (numHits < (int) hits.size()) hits[(size_t) numHits++] = { juce::jmax (0, (int) (at + (when - from) / perSample)), drum, touch }; };
+    auto each = [&] (double step, double origin, auto&& what) { const auto end = (juce::int64) std::ceil ((to - origin) / step - 1.0e-9); for (auto k = (juce::int64) std::ceil ((from - origin) / step - 1.0e-9); k < end; ++k) what (k, origin + (double) k * step); };
+    const auto& b = beats()[(size_t) juce::jlimit (0, (int) beats().size() - 1, beat.load())]; const double start = recordFrom.load(); const bool rec = recording.load(), some = beat.load() > 0;
+    const double swing = b.perBeat == 3 ? 0.0 : (double) beatSwing.load();              // the ones in threes swing already
+    if (some) for (auto k = (juce::int64) std::floor (from * b.perBeat) - 1; k <= (juce::int64) std::ceil (to * b.perBeat) + 1; ++k)
+    {
+        const double when = swung ((double) k / b.perBeat, swing); if (when < from - 1.0e-9 || when >= to - 1.0e-9) continue;
+        if (when < (rec ? start : 0.0) - 1.0e-6) continue; const auto i = (size_t) (k % b.length());
+        for (const auto& l : b.lines) if (l.steps != nullptr && l.steps[i] > '0') put (when, l.drum, (float) (l.steps[i] - '0') / 9.0f);
+    }
+    if (rec) { const double bar = countIn.load(); each (1, start, [&] (juce::int64 k, double when) { if (k >= 0 && (some || ! click.load())) return; const double q = std::fmod ((double) k, bar); put (when, std::abs (q) < 0.01 ? clickHigh : clickLow, 0.9f); }); }
+}
+
+void MarqueeProcessor::capture (const juce::MidiBuffer& from, double beatNow, double perSample)
+{
+    for (const auto m : from) if (m.numBytes == 3 || m.numBytes == 2)
+        if (const auto w = playedFifo.write (1); w.blockSize1 > 0) { auto& p = played[(size_t) w.startIndex1]; p.beat = beatNow + m.samplePosition * perSample; for (int i = 0; i < 3; ++i) p.bytes[i] = i < m.numBytes ? m.data[i] : (juce::uint8) 0; }
+}
+
+void MarqueeProcessor::record()
+{
+    auto now = getSong(); if (now.demo) { now = Song::fresh (now.builtIn ? 100.0 : now.tempo(), beats()[(size_t) beat.load()].beats); setSong (now, true); }
+    countIn = now.barLength (startsFrom()); recordWanted = true; rollWanted = true;
+}
+
+void MarqueeProcessor::writeDown()
+{
+    const juce::ScopedLock sl (songLock); const double start = recordFrom.load();
+    for (;;)
+    {
+        const auto r = playedFifo.read (1); if (r.blockSize1 == 0) return;
+        const auto& p = played[(size_t) r.startIndex1]; const juce::MidiMessage m (p.bytes[0], p.bytes[1], p.bytes[2]);
+        if (m.isNoteOnOrOff())
+        {   // length 0: the key is still down
+            for (auto& n : take) if (n.key == m.getNoteNumber() && n.length <= 0) n.length = juce::jmax (0.03, p.beat - n.at);
+            if (m.isNoteOn() && p.beat > start - 0.3) take.push_back ({ juce::jmax (start, p.beat), 0, m.getNoteNumber(), m.getFloatVelocity(), 0, 1 });          // a first note that came a little early counts
+        }
+        else if ((m.isController() || m.isPitchWheel()) && p.beat > start - 0.3) takeExtras.push_back ({ juce::jmax (start, p.beat), 0, m });
+    }
+}
+
+void MarqueeProcessor::keepTake()
+{
+    auto s = getSong(); bool some = false;
+    {
+        const juce::ScopedLock sl (songLock); const double end = recordEnd.load(); some = ! take.empty();
+        if (some)
+        {
+            const int track = s.tracks > 1 ? s.tracks++ : 0, channel = s.notes.empty() || track > 0 ? 1 : s.notes.front().channel;             // a song with several tracks gets one more
+            for (auto n : take) { if (n.length <= 0) n.length = juce::jmax (0.03, end - n.at); n.track = track; n.channel = channel; s.notes.push_back (n); }
+            for (auto e : takeExtras) { e.track = track; e.message.setChannel (channel); s.extras.push_back (e); }
+        }
+        take.clear(); takeExtras.clear();
+    }
+    if (some) { s.builtIn = s.demo = false; recordedVersion = songVersion.load() + 1; setSong (std::move (s), false); }
 }
 
 void MarqueeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -184,7 +253,8 @@ void MarqueeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         for (size_t s = 0; s < 2; ++s)
             if (handedNew[s] && spent[s] == nullptr && show.offer ((int) s, handed[s])) { std::swap (spent[s], handed[s]); handedNew[s] = false; ready[s] = show.pianoIn ((int) s); }
 
-    both.clear(); both.addEvents (midi, 0, total, 0); turnRoll (both, total); keys.processNextMidiBuffer (both, 0, total, true);
+    mine.clear(); mine.addEvents (midi, 0, total, 0); keys.processNextMidiBuffer (mine, 0, total, true);         // what you play, on a keyboard or on the panel
+    both.clear(); numHits = 0; turnRoll (both, total); for (const auto m : both) keys.processNextMidiEvent (m.getMessage()); both.addEvents (mine, 0, total, 0);
     auto s = read(); const double from = s.beat;
     float spare[512]; auto* left = buffer.getWritePointer (0); auto* right = outs > 1 ? buffer.getWritePointer (1) : nullptr;
     auto play = [&] (int at, int end)
@@ -200,6 +270,8 @@ void MarqueeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     int at = 0;
     for (const auto m : both) { const int when = juce::jlimit (at, total, m.samplePosition); play (at, when); at = when; event (m.getMessage(), s); }
     play (at, total);
+    for (int i = 0; i < numHits; ++i) box.hit (hits[(size_t) i].drum, hits[(size_t) i].touch, hits[(size_t) i].when);
+    const float loud = beatLevel.load(); for (int q = 0; q < total; q += 512) { const int n = juce::jmin (512, total - q); juce::FloatVectorOperations::clear (spare, 512); box.render (left + q, right != nullptr ? right + q : spare, n, loud); }
     midi.clear();
 }
 
@@ -246,7 +318,7 @@ void MarqueeProcessor::choosePiano (int slot, int which) { setTo (apvts, slot ==
 juce::AudioProcessorEditor* MarqueeProcessor::createEditor() { return new MarqueeEditor (*this); }
 void MarqueeProcessor::getStateInformation (juce::MemoryBlock& dest)
 {   // the song goes with the session. Saved presets leave it out (UserPresets.h)
-    if (auto xml = apvts.copyState().createXml()) { const auto now = getSong(); xml->setAttribute ("song", now.builtIn ? juce::String() : now.toText()); xml->setAttribute ("songName", now.name); copyXmlToBinary (*xml, dest); }
+    if (auto xml = apvts.copyState().createXml()) { const auto now = getSong(); xml->setAttribute ("song", now.builtIn ? juce::String() : now.toText()); xml->setAttribute ("songName", now.name); xml->setAttribute ("songDemo", now.demo); xml->setAttribute ("songBeat", beat.load()); xml->setAttribute ("songBeatLevel", beatLevel.load()); xml->setAttribute ("songSwing", beatSwing.load()); xml->setAttribute ("songClick", click.load()); copyXmlToBinary (*xml, dest); }
 }
 void MarqueeProcessor::setStateInformation (const void* data, int size)
 {
@@ -255,8 +327,9 @@ void MarqueeProcessor::setStateInformation (const void* data, int size)
     {
         Song s; const auto text = xml->getStringAttribute ("song");
         if (text.isEmpty()) { if (! getSong().builtIn) setSong (Song::moonlightSonata(), true); }
-        else if (Song::fromText (text, xml->getStringAttribute ("songName"), s)) setSong (std::move (s), true);
-        xml->removeAttribute ("song"); xml->removeAttribute ("songName");
+        else if (Song::fromText (text, xml->getStringAttribute ("songName"), s)) { s.demo = xml->getBoolAttribute ("songDemo"); setSong (std::move (s), true); }
+        beat = juce::jlimit (0, (int) beats().size() - 1, xml->getIntAttribute ("songBeat")); beatLevel = juce::jlimit (0.0f, 1.0f, (float) xml->getDoubleAttribute ("songBeatLevel", 0.7)); beatSwing = juce::jlimit (0.0f, 1.0f, (float) xml->getDoubleAttribute ("songSwing")); click = xml->getBoolAttribute ("songClick", true);
+        for (auto* a : { "song", "songName", "songDemo", "songBeat", "songBeatLevel", "songSwing", "songClick" }) xml->removeAttribute (a);
     }
     apvts.replaceState (juce::ValueTree::fromXml (*xml));
 }

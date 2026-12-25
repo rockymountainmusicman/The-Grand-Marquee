@@ -6,7 +6,7 @@ namespace marquee
 namespace
 {
     const juce::Colour ink (0xff211a17), red (0xffa92c22), cream (0xfff5ead0), paperColour (0xfff0e2be), gold (0xffe8ac3a), wood (0xff6b3f24);
-    constexpr float toolbar = 42, ruler = 18, names = 34, foot = 24;
+    constexpr float toolbar = 42, ruler = 18, names = 34, foot = 44;
     constexpr double steps[] { 0, 1, 0.5, 1.0 / 3, 0.25, 1.0 / 6, 0.125 };
 }
 
@@ -17,7 +17,11 @@ SongView::SongView (MarqueeProcessor& p, const Fonts& f) : processor (p), fonts 
     auto button = [this] (juce::TextButton& b, const char* help, std::function<void()> what) { b.setTooltip (help); b.onClick = std::move (what); addAndMakeVisible (b); };
     button (play, "Play or stop the song (space bar)", [this] { processor.playRoll (! processor.isRollPlaying()); move(); });
     button (back, "Take back the last change (Ctrl+Z). Ctrl+Y brings it back again", [this] { undo (false); });
-    button (moonlight, "Put the built-in Moonlight Sonata back", [this] { const auto was = song; processor.setSong (Song::moonlightSonata(), true); take(); undos.push_back (was); back.setEnabled (true); });
+    button (moonlight, "Put the built-in Moonlight Sonata back", [this] { replace (Song::moonlightSonata()); });
+    button (rec, "Counts one bar, then writes down what you play until you press Stop. It goes on top of the notes that are there", [this] { if (processor.isRecording()) processor.playRoll (false); else processor.record(); move(); });
+    button (fresh, "An empty song, at this tempo and with this beat. Press Play to play along with the beat", [this] { replace (Song::fresh (song.builtIn ? 100.0 : song.tempo(), beats()[(size_t) processor.beat.load()].beats)); });
+    button (tidy, "Move the start of the chosen notes to the nearest line of the grid, or of all notes when none are chosen", [this] { tidyUp(); });
+    button (click, "The click while you record. A beat takes its place. The count-in always clicks", [this] { processor.click = click.getToggleState(); }); click.setClickingTogglesState (true); click.setColour (juce::TextButton::buttonOnColourId, gold);
     button (load, "Open a MIDI file. You can also drop one anywhere on the window", [this] { open(); });
     button (store, "Save the song as a MIDI file, for your DAW", [this] { save(); });
     button (height, "More or less room for the notes", [this] { if (onHeight) onHeight(); });
@@ -32,23 +36,38 @@ SongView::SongView (MarqueeProcessor& p, const Fonts& f) : processor (p), fonts 
     touch.onValueChange = [this] { if (! touch.isMouseButtonDown()) return; const float by = (float) (touch.getValue() - touchFrom) / 127.0f; for (size_t i = 0; i < song.notes.size() && i < before.notes.size(); ++i) if (chosen[i]) song.notes[i].touch = juce::jlimit (1 / 127.0f, 1.0f, before.notes[i].touch + by); repaint(); };
     touch.onDragEnd = [this] { if (! juce::approximatelyEqual (touch.getValue(), touchFrom)) keep (before); };
     addAndMakeVisible (touch);
+    for (const auto& b : beats()) beat.addItem (b.name, beat.getNumItems() + 1);
+    beat.setTitle ("Beat"); beat.setTooltip ("A simple rhythm box that plays along with the song and follows its tempo"); addAndMakeVisible (beat);
+    beat.onChange = [this] { const int i = juce::jmax (0, beat.getSelectedId() - 1); processor.beat = i; if (i > 0 && song.notes.empty() && ! juce::approximatelyEqual (song.barLength (0), (double) beats()[(size_t) i].beats)) { const auto was = song; song.setBar (beats()[(size_t) i].beats); keep (was); } };
+    auto strip = [this] (juce::Slider& c, const char* title, const char* help, const char* word, std::function<void()> what)
+    {
+        c.setSliderStyle (juce::Slider::LinearBar); c.setRange (0, 100, 1); c.setTitle (title); c.setTooltip (help); c.setTextBoxIsEditable (false); c.textFromValueFunction = [word] (double v) { return word + juce::String (juce::roundToInt (v)) + "%"; };
+        c.setColour (juce::Slider::trackColourId, gold); c.setColour (juce::Slider::textBoxTextColourId, ink); c.setColour (juce::Slider::textBoxOutlineColourId, ink); c.onValueChange = std::move (what); addAndMakeVisible (c);
+    };
+    strip (loud, "Beat loudness", "How loud the beat and the click are", "Beat ", [this] { processor.beatLevel = (float) loud.getValue() / 100; });
+    strip (swing, "Swing", "Makes the beat's off-beats come later: 0% is straight, 100% swings like a big band. Swing Band and Slow Rock always swing", "Swing ", [this] { processor.beatSwing = (float) swing.getValue() / 100; });
+    tempo.setSliderStyle (juce::Slider::IncDecButtons); tempo.setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_Vertical); tempo.setRange (20, 300, 1); tempo.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 66, 26); tempo.setTitle ("Tempo"); tempo.setTooltip ("The song's tempo, saved in the MIDI file. Type a number, or drag the buttons up and down");
+    tempo.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + " bpm"; }; tempo.setColour (juce::Slider::textBoxTextColourId, ink); tempo.setColour (juce::Slider::textBoxBackgroundColourId, cream); tempo.setColour (juce::Slider::textBoxOutlineColourId, ink);
+    tempo.onValueChange = [this] { if (juce::roundToInt (song.tempo()) == juce::roundToInt (tempo.getValue())) return; const auto was = song; song.setTempo (tempo.getValue()); keep (was); }; addAndMakeVisible (tempo);
     bar.setAutoHide (false); bar.addListener (this); bar.setColour (juce::ScrollBar::thumbColourId, red); bar.setColour (juce::ScrollBar::trackColourId, ink.withAlpha (0.4f)); addAndMakeVisible (bar);
-    take();
+    rec.setColour (juce::TextButton::buttonOnColourId, red.brighter (0.4f)); fetch();
 }
 
 // ---------------------------------------------------------------- the song in and out
-void SongView::take()
+void SongView::fetch()
 {
-    song = processor.getSong(); version = processor.getSongVersion(); chosen.assign (song.notes.size(), false); undos.clear(); redos.clear(); back.setEnabled (false); doing = Doing::nothing; held = -1; fit(); showTouch();
+    song = processor.getSong(); version = processor.getSongVersion(); chosen.assign (song.notes.size(), false); undos.clear(); redos.clear(); back.setEnabled (false); doing = Doing::nothing; held = -1; fit(); showTouch(); showSettings();
 }
+void SongView::replace (Song other) { const auto was = song; processor.setSong (std::move (other), true); fetch(); undos.push_back (was); back.setEnabled (true); }
+void SongView::showSettings() { tempo.setValue (song.tempo(), juce::dontSendNotification); tempo.updateText(); beat.setSelectedId (processor.beat.load() + 1, juce::dontSendNotification); loud.setValue (processor.beatLevel.load() * 100, juce::dontSendNotification); swing.setValue (processor.beatSwing.load() * 100, juce::dontSendNotification); loud.updateText(); swing.updateText(); click.setToggleState (processor.click.load(), juce::dontSendNotification); }
 void SongView::fit()
 {
     int low = 127, up = 0; for (const auto& n : song.notes) { low = juce::jmin (low, n.key); up = juce::jmax (up, n.key); } if (up < low) { low = 48; up = 72; }
-    lines = song.bars (song.end() + 32); high = juce::jlimit (4.2f, 13.0f, paper().getHeight() / (float) (up - low + 3)); look (0, (low + up + rows()) / 2);
+    lines = song.bars (song.end() + 512); high = juce::jlimit (4.2f, 13.0f, paper().getHeight() / (float) (up - low + 3)); look (0, (low + up + rows()) / 2);
 }
 void SongView::look (double newLeft, int newTop)
 {
-    const double shown = paper().getWidth() / wide, all = juce::jmax (shown, song.end() + 8); left = juce::jlimit (0.0, all - shown, newLeft); top = juce::jlimit (juce::jmin (127, rows() - 1), 127, newTop);
+    const double shown = paper().getWidth() / wide, all = juce::jmax (shown, song.end() + 8, processor.isRollPlaying() ? processor.rollPosition() + shown : 0.0); left = juce::jlimit (0.0, all - shown, newLeft); top = juce::jlimit (juce::jmin (127, rows() - 1), 127, newTop);
     bar.setRangeLimits (0, all, juce::dontSendNotification); bar.setCurrentRange (left, shown, juce::dontSendNotification); repaint();
 }
 void SongView::zoom (double factor, float x) { const double at = beatAt (x); wide = juce::jlimit (2.0, 400.0, wide * factor); look (at - (x - paper().getX()) / wide, top); }
@@ -59,7 +78,7 @@ void SongView::openFile (const juce::File& file)
     juce::FileInputStream in (file); Song fresh; juce::String wrong = "This file could not be opened.";
     if (in.openedOk()) wrong = in.getTotalLength() > 16 * 1024 * 1024 ? juce::String ("This file is too big to be a MIDI file.") : Song::read (in, file.getFileNameWithoutExtension(), fresh);
     if (wrong.isNotEmpty()) { trouble (wrong); return; }
-    processor.setSong (std::move (fresh), true); take();
+    processor.setSong (std::move (fresh), true); fetch();
 }
 void SongView::open()
 {
@@ -81,12 +100,19 @@ void SongView::save()
 void SongView::keep (Song was)
 {
     undos.push_back (std::move (was)); if (undos.size() > 60) undos.erase (undos.begin()); redos.clear(); back.setEnabled (true);
-    song.builtIn = false; processor.setSong (song, false); version = processor.getSongVersion(); lines = song.bars (song.end() + 32); look (left, top); showTouch();
+    song.builtIn = false; song.demo = song.demo && song.notes.size() == undos.back().notes.size() && std::equal (song.notes.begin(), song.notes.end(), undos.back().notes.begin(), [] (const Note& a, const Note& b) { return a.key == b.key && juce::exactlyEqual (a.at, b.at) && juce::exactlyEqual (a.length, b.length) && juce::exactlyEqual (a.touch, b.touch); });     // a new tempo alone leaves it ours
+    processor.setSong (song, false); version = processor.getSongVersion(); lines = song.bars (song.end() + 512); look (left, top); showTouch();
 }
 void SongView::undo (bool forward)
 {
     auto &out = forward ? redos : undos, &in = forward ? undos : redos; if (out.empty()) return;
-    in.push_back (song); song = out.back(); out.pop_back(); chosen.assign (song.notes.size(), false); processor.setSong (song, false); version = processor.getSongVersion(); lines = song.bars (song.end() + 32); back.setEnabled (! undos.empty()); look (left, top); showTouch();
+    in.push_back (song); song = out.back(); out.pop_back(); chosen.assign (song.notes.size(), false); processor.setSong (song, false); version = processor.getSongVersion(); lines = song.bars (song.end() + 512); back.setEnabled (! undos.empty()); look (left, top); showTouch(); showSettings();
+}
+void SongView::tidyUp()
+{
+    const double s = step(); if (s <= 0 || song.notes.empty()) return; const auto was = song; const bool all = ! anySelected();
+    for (size_t i = 0; i < song.notes.size(); ++i) if (all || chosen[i]) song.notes[i].at = juce::jmax (0.0, toGrid (song.notes[i].at));
+    keep (was);
 }
 void SongView::remove()
 {
@@ -122,6 +148,7 @@ void SongView::mouseMove (const juce::MouseEvent& e)
 }
 void SongView::mouseDown (const juce::MouseEvent& e)
 {
+    if (processor.isRecording()) return;
     grabKeyboardFocus(); doing = Doing::nothing; held = -1; const auto p = paper(); from = e.position; before = song;
     if (e.position.y > toolbar && e.position.y < p.getY() && e.position.x >= p.getX() - 4) { processor.playFrom (juce::jmax (0.0, toGrid (beatAt (e.position.x)))); repaint(); return; }
     if (! p.contains (e.position)) return;
@@ -170,7 +197,7 @@ void SongView::mouseUp (const juce::MouseEvent&)
 }
 void SongView::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (! paper().contains (e.position)) return; sound (-1, 0); doing = Doing::nothing; held = -1;
+    if (processor.isRecording() || ! paper().contains (e.position)) return; sound (-1, 0); doing = Doing::nothing; held = -1;
     if (const int i = noteAt (e.position); i >= 0) { std::fill (chosen.begin(), chosen.end(), false); chosen[(size_t) i] = true; remove(); return; }
     const auto was = song; Note n; const double s = step(), at = juce::jmax (0.0, beatAt (e.position.x)); n.at = s > 0 ? std::floor (at / s + 1.0e-6) * s : at; n.length = s > 0 ? s : 0.5; n.key = keyAt (e.position.y);
     if (! song.notes.empty()) { const auto near = std::min_element (song.notes.begin(), song.notes.end(), [&] (const Note& a, const Note& b) { return std::abs (a.at - n.at) < std::abs (b.at - n.at); }); n.track = near->track; n.channel = near->channel; n.touch = near->touch; }     // played like its neighbour
@@ -187,11 +214,13 @@ bool SongView::keyPressed (const juce::KeyPress& k)
     using K = juce::KeyPress; const auto mods = k.getModifiers(); const int c = juce::CharacterFunctions::toLowerCase ((juce::juce_wchar) k.getKeyCode());
     if (mods.isCommandDown())
     {
+        if (processor.isRecording()) return true;
         if (c == 'z') { undo (mods.isShiftDown()); return true; } if (c == 'y') { undo (true); return true; }
         if (c == 'a') { std::fill (chosen.begin(), chosen.end(), true); showTouch(); repaint(); return true; }
         return false;
     }
     if (k.isKeyCode (K::spaceKey)) { play.triggerClick(); return true; }
+    if (processor.isRecording()) return false; if (c == 'q') { tidyUp(); return true; }
     if (k.isKeyCode (K::deleteKey) || k.isKeyCode (K::backspaceKey)) { remove(); return true; }
     const double s = step() > 0 ? step() : 0.05;
     if (k.isKeyCode (K::upKey)) { nudge (0, mods.isShiftDown() ? 12 : 1); return true; } if (k.isKeyCode (K::downKey)) { nudge (0, mods.isShiftDown() ? -12 : -1); return true; }
@@ -202,7 +231,14 @@ bool SongView::keyPressed (const juce::KeyPress& k)
 // ---------------------------------------------------------------- the picture
 void SongView::move()
 {
-    if (version != processor.getSongVersion() && doing == Doing::nothing) take();               // a session was loaded
+    if (version != processor.getSongVersion() && doing == Doing::nothing)
+    {
+        if (processor.getSongVersion() == processor.getRecordedVersion())                       // a recording was added
+        { undos.push_back (song); redos.clear(); back.setEnabled (true); song = processor.getSong(); version = processor.getSongVersion(); chosen.assign (song.notes.size(), false); lines = song.bars (song.end() + 512); look (juce::jmax (0.0, processor.startsFrom()), top); showTouch(); }
+        else fetch();                                                                           // a session was loaded
+    }
+    const bool nowRecording = processor.isRecording(); if (nowRecording) { take = processor.getTake(); repaint(); } else take.clear();
+    if (nowRecording != wasRecording) { wasRecording = nowRecording; if (nowRecording) std::fill (chosen.begin(), chosen.end(), false); rec.setToggleState (nowRecording, juce::dontSendNotification); showTouch(); for (auto* c : std::initializer_list<juce::Component*> { &tempo, &fresh, &load, &store, &moonlight, &tidy }) c->setEnabled (! nowRecording); back.setEnabled (! nowRecording && ! undos.empty()); }
     const bool now = processor.isRollPlaying(); if (const juce::String words = now ? "Stop" : "Play"; play.getButtonText() != words) play.setButtonText (words);
     const double at = now ? processor.rollPosition() : processor.startsFrom(); const auto p = paper();
     if (now && doing == Doing::nothing && (at > left + p.getWidth() / wide * 0.96 || at < left)) look (at - p.getWidth() / wide * 0.04, top);      // turn the page
@@ -211,16 +247,17 @@ void SongView::move()
 void SongView::setTall (bool t) { tall = t; height.setButtonText (t ? "Shorter" : "Taller"); }
 void SongView::resized()
 {
+    int at = 12; auto low = [&] (juce::Component& c, int w, int gap = 5) { c.setBounds (at, getHeight() - 36, w, 26); at += w + gap; };
+    low (tempo, 122); low (beat, 118); low (loud, 86); low (swing, 92); low (click, 50, 18); low (grid, 92); low (tidy, 48); low (touch, 88, 18); low (farther, 26); low (closer, 26, 10); bar.setBounds (at, getHeight() - 30, getWidth() - at - 14, 14);
     int x = getWidth() - 12; auto place = [&] (juce::Component& c, int w) { x -= w; c.setBounds (x, 9, w, 26); x -= 5; };
-    place (close, 58); place (height, 64); place (store, 86); place (load, 86); place (moonlight, 84); place (back, 54); place (touch, 104); place (closer, 28); place (farther, 28); place (grid, 96); play.setBounds (12, 9, 58, 26);
-    bar.setBounds (paper().withY (paper().getBottom() + 5).withHeight (12).toNearestInt()); fit();
+    place (close, 58); place (height, 64); place (store, 86); place (load, 86); place (moonlight, 84); place (fresh, 50); place (back, 54); play.setBounds (12, 9, 58, 26); rec.setBounds (75, 9, 66, 26); fit();
 }
 void SongView::paint (juce::Graphics& g)
 {
     const auto all = getLocalBounds().toFloat().reduced (1.5f), p = paper(); const double until = beatAt (p.getRight());
     g.setColour (wood); g.fillRoundedRectangle (all, 9); g.setColour (ink); g.drawRoundedRectangle (all, 9, 3); g.setColour (gold.withAlpha (0.6f)); g.drawRoundedRectangle (all.reduced (4), 6, 1);
-    g.setColour (cream); g.setFont (Fonts::of (fonts.title, 18)); g.drawText (song.name, juce::Rectangle<int> (80, 9, juce::jmax (10, grid.getX() - 90), 26), juce::Justification::centredLeft, true);
-    g.fillRect (touch.getBounds());
+    g.setColour (cream); g.setFont (Fonts::of (fonts.title, 18)); g.drawText (song.name, juce::Rectangle<int> (152, 9, juce::jmax (10, back.getX() - 160), 26), juce::Justification::centredLeft, true);
+    for (auto* c : { &touch, &loud, &swing }) g.fillRect (c->getBounds());
     const auto sheet = p.withTop (p.getY() - ruler).withLeft (p.getX() - names); g.setColour (paperColour); g.fillRect (sheet);
 
     {   // the notes on the paper
@@ -237,6 +274,7 @@ void SongView::paint (juce::Graphics& g)
             g.setColour (on && at >= n.at && at < n.end() ? gold.darker (0.1f) : chosen[i] ? red : ink.withAlpha (0.42f + 0.58f * n.touch)); g.fillRoundedRectangle (hole, round);
             if (chosen[i]) { g.setColour (ink); g.drawRoundedRectangle (hole, round, 1.4f); }
         }
+        for (auto n : take) { if (n.length <= 0) n.length = juce::jmax (0.03, processor.rollPosition() - n.at); const auto hole = slot (n).reduced (0.5f, high * 0.10f); g.setColour (red); g.fillRoundedRectangle (hole, juce::jmin (hole.getHeight() * 0.5f, 5.0f)); }      // coming in now
         if (doing == Doing::marking && ! mark.isEmpty()) { g.setColour (red.withAlpha (0.15f)); g.fillRect (mark); g.setColour (red); g.drawRect (mark, 1.2f); }
     }
     {   // the ruler, with where it starts and where it is
