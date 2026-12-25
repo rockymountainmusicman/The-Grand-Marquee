@@ -18,6 +18,9 @@ The standalone app plays from any MIDI keyboard, and the Windows one offers ASIO
 - **Record**, in the paper roll, counts one bar and then writes down what you play, pedals too, on top of what is there and at the song's own tempo.
   **Tidy** puts it on the grid. A small rhythm box keeps you company, from a steady kick, snare and hi-hat to a rhumba, with a **Swing** control.
   The beat is for playing along and is not written into the MIDI file. The song is saved with your session.
+- **Score**, in the paper roll, shows the song as sheet music for two hands: any MIDI file, and whatever you record. The page follows the playing, a click
+  on a note plays from there, and - and + make it smaller or larger. Scores open too (MusicXML: .musicxml, .xml and .mxl), shown as written and played with
+  their repeats. A PDF or a photo of a score has to be turned into MusicXML by a score scanning program first.
 
 ## The pianos
 

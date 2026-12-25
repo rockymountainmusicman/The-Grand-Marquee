@@ -52,7 +52,7 @@ public:
     bool isRecording() const { return recordWanted.load() || recording.load(); }
     std::vector<marquee::Note> getTake() const { const juce::ScopedLock sl (songLock); return take; }       // what has been recorded so far
     int getRecordedVersion() const { return recordedVersion.load(); }                                       // the song version that a recording made
-    std::atomic<int> beat { 0 }; std::atomic<float> beatLevel { 0.7f }, beatSwing { 0.0f }; std::atomic<bool> click { true };   // the rhythm box, and the click while recording
+    std::atomic<int> beat { 0 }; std::atomic<float> beatLevel { 0.7f }, beatSwing { 0.0f }; std::atomic<bool> click { true }, showScore { false };   // the rhythm box, and the click while recording
     double startsFrom() const { return rollFrom.load(); }
     double rollPosition() const { return rollAt.load(); }           // in quarter notes
     marquee::Song getSong() const { const juce::ScopedLock sl (songLock); return song; }

@@ -4,6 +4,9 @@ barlowcondensed: Copyright 2017 The Barlow Project Authors (https://github.com/j
 spectralsc: Copyright 2017 The Spectral Project Authors (https://github.com/productiontype/Spectral)
 abrilfatface: Copyright (c) 2011, TypeTogether (www.type-together.com),
 
+The musical signs in Source/score/Glyphs.h are outlines from Bravura, Copyright (c) 2015, Steinberg Media Technologies GmbH
+(http://www.steinberg.net/), with Reserved Font Name "Bravura", under the same license.
+
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----------------------------------------------------------
