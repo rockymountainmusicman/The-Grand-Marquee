@@ -172,7 +172,7 @@ void MarqueeProcessor::turnRoll (juce::MidiBuffer& out, int samples)
     else if (rolling && (moved || edited)) { letGo (out); findPlace (out, moved && ! recording ? rollFrom.load() : rollBeat); }
     if (! rolling) return;
     const bool follows = clock.playing && ! (recording && ! alongside);
-    if (follows && std::abs (clock.beat - rollBeat) > 0.1) { letGo (out); findPlace (out, clock.beat); if (recording) recordFrom = juce::jmin (recordFrom.load(), barOf (clock.beat)); }      // the DAW jumped, or went round its loop
+    if (follows && std::abs (clock.beat - rollBeat) > juce::jmax (0.1, 1.5 * samples * clock.bpm / 60 / fs)) { letGo (out); findPlace (out, clock.beat); if (recording) recordFrom = juce::jmin (recordFrom.load(), barOf (clock.beat)); }      // the DAW jumped, or went round its loop
     const double steady = ! clock.there ? 0.0 : ! follows ? clock.bpm / 60 / fs : juce::jmax (1.0e-9, (clock.beat + samples * clock.bpm / 60 / fs - rollBeat) / samples);      // up to exactly where the DAW will be
 
     const auto& e = roll->events; const auto& t = roll->tempos;

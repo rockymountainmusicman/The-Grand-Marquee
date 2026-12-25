@@ -18,6 +18,7 @@ The standalone app plays from any MIDI keyboard, and the Windows one offers ASIO
 - **Record**, in the paper roll, counts one bar and then writes down what you play, pedals too, on top of what is there and at the song's own tempo.
   **Tidy** puts it on the grid. A small rhythm box keeps you company, from a steady kick, snare and hi-hat to a rhumba, with a **Swing** control.
   The beat is for playing along and is not written into the MIDI file. The song is saved with your session.
+- The **space bar** plays and stops the song, whatever page is showing. In a DAW with DAW Sync on it is left to the DAW.
 - **DAW Sync**, on the MIDI page, plays the song with your DAW: at its tempo, in its place, starting and stopping with it, and round its loops. The song begins at
   the start of the project. With Sync on and the DAW running, Record goes straight in at the DAW's place. Sessions saved before this version open with it off.
 - **Drag to DAW** carries the song onto a track as MIDI. DAW Sync goes off then, so that the track and the song don't play at once.

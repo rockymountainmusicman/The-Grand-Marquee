@@ -214,7 +214,7 @@ MarqueeEditor::MarqueeEditor (MarqueeProcessor& p) : AudioProcessorEditor (&p), 
     player.setTooltip ("The player piano plays the song on whatever you have set up. Turn the knobs while it plays. It comes with Beethoven's Moonlight Sonata");
     midiFile.setTooltip ("The song's paper roll: open a MIDI file, change its notes and save it. You can also drop a MIDI file on the window");
     midiFile.onClick = [this] { showSong (! roll.isVisible()); }; content.addAndMakeVisible (midiFile);
-    roll.onClose = [this] { showSong (false); }; roll.onHeight = [this] { showSong (true, ! rollTall); }; content.addChildComponent (roll);
+    space.onPress = [this] { return roll.spaceBar(); }; roll.onClose = [this] { showSong (false); }; roll.onHeight = [this] { showSong (true, ! rollTall); }; content.addChildComponent (roll);
     player.setClickingTogglesState (false); player.onClick = [this] { processor.playRoll (! processor.isRollPlaying()); step (0); }; content.addAndMakeVisible (player);
 
     transpose = std::make_unique<TransposeBox> (*st.getParameter ("transpose"), fonts); content.addAndMakeVisible (*transpose);
@@ -331,6 +331,8 @@ void MarqueeEditor::paintBack (juce::Graphics& g)
     const auto k = keys.getBounds().toFloat(); g.setColour (ink); g.fillRoundedRectangle (k.expanded (8, 7).withTop (614), 6); g.setColour (juce::Colour (0xff6b3a20)); g.fillRoundedRectangle (k.expanded (4, 0).withTop (617).withBottom (k.getY() - 9), 4); grain (g, k.expanded (4, 0).withTop (617).withBottom (k.getY() - 9), ink.withAlpha (0.35f), 77, 34); g.setColour (red); g.fillRect (k.getX(), k.getY() - 4, k.getWidth(), 4.0f);
 }
 
+bool MarqueeEditor::keyPressed (const juce::KeyPress& k) { return roll.isVisible() && ! roll.ours() && k.isKeyCode (juce::KeyPress::spaceKey) && roll.spaceBar(); }        // in a DAW, also while the keyboard has the keys
+void MarqueeEditor::parentHierarchyChanged() { AudioProcessorEditor::parentHierarchyChanged(); space.watch (roll.ours() && getParentComponent() != nullptr ? getTopLevelComponent() : nullptr); }
 void MarqueeEditor::showSong (bool shown_, bool tall)
 {
     rollTall = tall; roll.setTall (tall); roll.setBounds (14, 48, baseW - 28, tall ? 562 : 288); roll.setVisible (shown_); if (shown_) { roll.toFront (false); roll.move(); }

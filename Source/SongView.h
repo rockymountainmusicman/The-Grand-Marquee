@@ -37,6 +37,8 @@ public:
     void showScore (bool);                                          // sheet music in place of the paper with the notes
     score::ScoreView& getScoreForTests() { return music; }
     void setTall (bool);
+    bool ours() const { return processor.wrapperType == juce::AudioProcessor::wrapperType_Standalone; }      // our own window, without a DAW
+    bool spaceBar();                                                // plays or stops. false: not for us
     static juce::File carried();                                    // where a song waits while it is dragged out
     juce::File carry();                                             // puts it there
     juce::Rectangle<float> paperForTests() const { return paper(); }

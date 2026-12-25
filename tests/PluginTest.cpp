@@ -92,6 +92,21 @@ int main (int argc, char** argv)
         const auto out = ed->getSongView().carry(); juce::MemoryBlock b; juce::MemoryOutputStream o; w.getSong().write (o); CHECK (out.getFileName() == w.getSong().name + ".mid" && out.loadFileAsData (b) && b == o.getMemoryBlock(), "the file to drag out is the song"); CHECK (! ed->isInterestedInFileDrag ({ out.getFullPathName() }), "it is not dropped on itself"); out.deleteFile();
         juce::FileOutputStream f (dir.getChildFile ("sync.png")); f.setPosition (0); f.truncate(); juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.5f), f); w.setPlayHead (nullptr);
     }
+    {   // the space bar: in our own window from any page, in a DAW only when the DAW does not lead
+        const juce::KeyPress bar (juce::KeyPress::spaceKey); auto make = [] (bool ours) { juce::AudioProcessor::setTypeOfNextNewPlugin (ours ? juce::AudioProcessor::wrapperType_Standalone : juce::AudioProcessor::wrapperType_VST3); auto w = std::make_unique<MarqueeProcessor>(); juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined); w->setPlayConfigDetails (0, 2, 48000, 480); w->prepareToPlay (48000, 480); return w; };
+        for (bool page : { false, true })
+        {
+            auto w = make (true); juce::Component window; window.setSize (1100, 800); std::unique_ptr<MarqueeEditor> ed (dynamic_cast<MarqueeEditor*> (w->createEditor())); window.addAndMakeVisible (*ed); ed->showSong (page); auto& ear = ed->getSpaceForTests();
+           #if ! JUCE_LINUX                                          // the build machine's Linux display has no window manager, and no window opens without one
+            window.addToDesktop (juce::ComponentPeer::windowHasTitleBar | juce::ComponentPeer::windowAppearsOnTaskbar); window.setVisible (true);
+           #endif
+            auto press = [&] { if (auto* peer = window.getPeer()) peer->handleKeyPress (bar); else ear.keyPressed (bar, &window); }; auto lift = [&] { if (auto* peer = window.getPeer()) peer->handleKeyUpOrDown (false); else ear.keyStateChanged (false, &window); };
+            press(); CHECK (w->isRollPlaying(), "space: it plays"); press(); CHECK (w->isRollPlaying(), "space: held down it counts once"); lift(); press(); CHECK (! w->isRollPlaying(), "space: it stops"); lift();
+            w->record(); press(); CHECK (! w->isRollPlaying(), "space: it ends a recording"); lift(); window.removeChildComponent (ed.get()); press(); CHECK (! w->isRollPlaying(), "space: a closed panel hears nothing");
+        }
+        auto w = make (false); std::unique_ptr<MarqueeEditor> ed (dynamic_cast<MarqueeEditor*> (w->createEditor())); synctest::Daw daw; w->setPlayHead (&daw); play (*w, {}, 480, 480); CHECK (! ed->keyPressed (bar), "space: not without the page"); ed->showSong (true); CHECK (! ed->keyPressed (bar) && ! ed->getSongView().keyPressed (bar) && ! w->isRollPlaying(), "space: left to the DAW that leads");
+        w->clock.on = false; CHECK (ed->getSongView().keyPressed (bar) && w->isRollPlaying() && ed->keyPressed (bar) && ! w->isRollPlaying(), "space: ours again with Sync off"); w->setPlayHead (nullptr);
+    }
     {   // sheet music
         scoretest::all<marquee::Song> ([] (bool ok, const juce::String& what) { CHECK (ok, "score: " + what); });
         MarqueeProcessor w; w.setPlayConfigDetails (0, 2, 48000, 512); w.prepareToPlay (48000, 512); std::unique_ptr<MarqueeEditor> ed (dynamic_cast<MarqueeEditor*> (w.createEditor())); auto& v = ed->getSongView(); auto& page = v.getScoreForTests();

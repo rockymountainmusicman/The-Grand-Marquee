@@ -251,7 +251,7 @@ bool SongView::keyPressed (const juce::KeyPress& k)
         if (scoreShown) return false; if (c == 'a') { std::fill (chosen.begin(), chosen.end(), true); showTouch(); repaint(); return true; }
         return false;
     }
-    if (k.isKeyCode (K::spaceKey)) { play.triggerClick(); return true; }
+    if (k.isKeyCode (K::spaceKey)) return ! ours() && spaceBar();
     if (scoreShown) return music.key (k);
     if (processor.isRecording()) return false; if (c == 'q') { tidyUp(); return true; }
     if (k.isKeyCode (K::deleteKey) || k.isKeyCode (K::backspaceKey)) { remove(); return true; }
@@ -278,6 +278,11 @@ void SongView::move()
     if (now && doing == Doing::nothing && (at > left + p.getWidth() / wide * 0.96 || at < left)) look (at - p.getWidth() / wide * 0.04, top);      // turn the page
     if (const float x = xOf (at); ! juce::approximatelyEqual (x, shownAt) || now != playing) { shownAt = x; playing = now; if (! scoreShown) repaint(); }
     showMusic();
+}
+bool SongView::spaceBar()
+{
+    if (! ours() && processor.clock.tempo() > 0) return false;                               // the DAW leads: its own play and stop
+    processor.playRoll (! processor.isRollPlaying()); move(); return true;
 }
 void SongView::setTall (bool t) { tall = t; height.setButtonText (t ? "Shorter" : "Taller"); }
 void SongView::resized()

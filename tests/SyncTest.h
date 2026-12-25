@@ -27,6 +27,11 @@ void all (Check check, Wants wants, At at, Go go)
     daw.playing = false; run (2); check (! wants (p) && ! down (62), "it stops with the DAW"); daw.beat = 40; daw.playing = true; run (20); check (wants (p), "past its end it goes along quietly"); daw.beat = 0; run (2); check (down (60), "and is there again when the DAW comes back");
     go (p, false); run (30); check (! wants (p), "Stop stops only the song"); go (p, true); run (1); check (std::abs (at (p) - daw.beat) < 0.002, "Play joins in where the DAW is"); daw.playing = false; run (2);
 
+    {   // a DAW whose place runs up to a block ahead, with a long block and a quick song: a held note is not cut
+        constexpr int big = 4096; Processor h; h.setPlayConfigDetails (0, 2, 48000, big); h.prepareToPlay (48000, big); h.setPlayHead (&daw); juce::AudioBuffer<float> z (2, big); Song held = Song::fresh (120, 4); held.notes.push_back ({ 0, 30, 60, 0.7f, 0, 1 }); h.setSong (held, true);
+        daw.bpm = 200; daw.playing = true; bool cut = false; for (int b = 0; b < 60; ++b) { daw.beat = (b + (b % 3 == 1 ? 0.9 : 0.0)) * big * daw.bpm / 60 / 48000; juce::MidiBuffer none; z.clear(); h.processBlock (z, none); cut |= b > 1 && ! h.keys.isNoteOn (1, 60); } check (! cut, "an uneven clock cuts no notes"); h.setPlayHead (nullptr); daw.bpm = 90; daw.playing = false; daw.beat = 0; run (2);
+    }
+
     // recording along with the DAW: no count-in, and the notes land where they were played
     p.setSong (Song::fresh (120, 4), true); daw.beat = 8; daw.playing = true; run (10); p.record(); run (1); const double when = daw.beat; juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 72, 0.8f), 0); run (30, m); juce::MidiBuffer up; up.addEvent (juce::MidiMessage::noteOff (1, 72), 0); run (5, up);
     daw.playing = false; run (2); for (int i = 0; i < 300 && p.getSong().notes.empty(); ++i) juce::Thread::sleep (10); const auto took = p.getSong(); check (took.notes.size() == 1 && std::abs (took.notes[0].at - when) < 0.002 && std::abs (took.notes[0].length - 30 * 0.015) < 0.02, "a take lies where it was played"); check (std::abs (took.tempo() - 90) < 0.5, "and has the DAW's tempo"); check (! p.isRecording(), "the DAW's stop ends the take");

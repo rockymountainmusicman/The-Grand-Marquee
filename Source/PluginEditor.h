@@ -4,6 +4,7 @@
 #include "PluginProcessor.h"
 #include "UserPresets.h"
 #include "SongView.h"
+#include "SpaceBar.h"
 
 // The face of The Grand Marquee: the front of a 1930s picture palace at night. The name is up in lights, and every bulb that flares
 // around it is a grain of sound that was just thrown. The rest stands still, so the picture costs the computer next to nothing.
@@ -94,6 +95,9 @@ public:
     marquee::SongView& getSongView() { return roll; }
     bool isInterestedInFileDrag (const juce::StringArray& f) override { return f.size() == 1 && marquee::SongView::opens (f[0]) && ! juce::File (f[0]).isAChildOf (marquee::SongView::carried()); }
     void filesDropped (const juce::StringArray& f, int, int) override { if (isInterestedInFileDrag (f)) { showSong (true, rollTall); roll.openFile (juce::File (f[0])); } }
+    bool keyPressed (const juce::KeyPress&) override;
+    void parentHierarchyChanged() override;
+    SpaceBar& getSpaceForTests() { return space; }
     static constexpr int baseW = 1100, baseH = 798;
 
 private:
@@ -119,6 +123,7 @@ private:
     marquee::Keys keys; std::unique_ptr<marquee::TransposeBox> transpose;
     std::vector<std::unique_ptr<SA>> attachments; std::vector<std::unique_ptr<CA>> boxAttachments;
     int shown[2] { -1, -1 }; bool both = false; std::array<bool, 128> down {};
+    SpaceBar space;
     juce::TooltipWindow tips { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MarqueeEditor)
