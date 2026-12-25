@@ -43,6 +43,7 @@ struct UserPresets
         p.getStateInformation (state);
         if (auto sound = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize()))    // a preset is a sound: the song stays out of it
         { for (int i = sound->getNumAttributes(); --i >= 0;) if (sound->getAttributeName (i).startsWith ("song")) sound->removeAttribute (sound->getAttributeName (i));
+          if (auto* t = sound->getChildByAttribute ("id", "transpose")) sound->removeChildElement (t, true);                 // and so does Transpose
           state.reset(); juce::AudioProcessor::copyXmlToBinary (*sound, state); }
         juce::XmlElement root ("UFXPRESET");
         root.setAttribute ("plugin", plugin);
@@ -63,7 +64,11 @@ struct UserPresets
         juce::MemoryBlock state;
         if (auto* s = xml->getChildByName ("STATE"); s == nullptr || ! state.fromBase64Encoding (s->getAllSubText().trim()))
             return "The preset file is damaged: " + file.getFileName();
+        juce::AudioProcessorParameter* transpose = nullptr;                                                                  // stays where the player put it
+        for (auto* q : p.getParameters()) if (auto* named = dynamic_cast<juce::AudioProcessorParameterWithID*> (q); named != nullptr && named->paramID == "transpose") transpose = q;
+        const float was = transpose != nullptr ? transpose->getValue() : 0.0f;
         p.setStateInformation (state.getData(), (int) state.getSize());
+        if (transpose != nullptr) transpose->setValueNotifyingHost (was);
         return {};
     }
 };

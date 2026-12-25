@@ -11,6 +11,8 @@ The standalone app plays from any MIDI keyboard, and the Windows one offers ASIO
 - **Pattern** says how the lights go, **Notes** where they land, and **Timing** locks them to the song's tempo.
 - **Blend** goes from the first piano to the second. Lights then come from both: gold from the first, red from the second.
 - **Touch**, **Hammer**, **Knock**, **Strings**, **Age** and **Dampers** are the piano technician's knobs.
+- **Transpose**, over the keys, moves what you play by up to an octave either way, a semitone a click. A double-click on the number goes back to 0.
+  The song on the MIDI page plays as written, Record writes the notes you hear, and presets leave the setting alone.
 - The sustain pedal works halfway too, the middle pedal holds only the notes that were down, and the left one softens.
 - **Player Piano**: Play starts and stops the song. MIDI opens its paper roll, where you can open, edit and save a MIDI file, or drop one on the window.
 - **Record**, in the paper roll, counts one bar and then writes down what you play, pedals too, on top of what is there and at the song's own tempo.

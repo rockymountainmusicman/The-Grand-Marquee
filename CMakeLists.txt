@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(GrandMarquee VERSION 0.2.0 LANGUAGES C CXX)
+project(GrandMarquee VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,6 +47,7 @@ target_sources(GrandMarquee PRIVATE
     Source/dsp/Strings.h
     Source/dsp/Show.h
     Source/dsp/RhythmBox.h
+    Source/dsp/Transposer.h
     Source/dsp/Roll.h)
 
 target_compile_definitions(GrandMarquee PUBLIC

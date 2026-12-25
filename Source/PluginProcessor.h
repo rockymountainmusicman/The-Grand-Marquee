@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "dsp/Show.h"
 #include "dsp/RhythmBox.h"
+#include "dsp/Transposer.h"
 #include "Song.h"
 
 // The Grand Marquee: a granular acoustic piano without samples. The engine is dsp/Show.h and the pianos are worked out in
@@ -85,7 +86,7 @@ private:
     std::vector<marquee::Note> take; std::vector<marquee::Song::Extra> takeExtras;             // under songLock
     void writeDown(); void keepTake(); void capture (const juce::MidiBuffer&, double beat, double perSample);
     marquee::RhythmBox box; struct Hit { int when; marquee::Drum drum; float touch; }; std::array<Hit, 64> hits {}; int numHits = 0; void strike (double from, double to, double at, double perSample);
-    juce::MidiBuffer mine;
+    juce::MidiBuffer mine, pressed; marquee::Transposer transposer; std::atomic<float>* transpose = nullptr; void transposeMine();
 
     bool rolling = false; double rollBeat = 0; size_t rollNext = 0, rollTempo = 0; std::array<bool, 128> rollHolds {};
     double fs = 48000; std::atomic<bool> panic { false };

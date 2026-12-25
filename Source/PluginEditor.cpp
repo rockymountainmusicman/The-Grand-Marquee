@@ -144,6 +144,25 @@ void Bulbs::paint (juce::Graphics& g)
     }
 }
 
+// ---------------------------------------------------------------- transpose
+TransposeBox::TransposeBox (juce::RangedAudioParameter& p, const Fonts& f)
+    : fonts (f), attachment (p, [this] (float v) { value = juce::roundToInt (v); number.setTitle ("Transpose " + words()); number.repaint(); })
+{
+    const char* help = "Transpose moves what you play up or down, a semitone a click. Double-click the number for 0. The song on the MIDI page plays as written";
+    number.owner = this; number.setTooltip (help); addAndMakeVisible (number);
+    for (auto* b : { &down, &up }) { b->setTooltip (help); addAndMakeVisible (b); }
+    down.setTitle ("Transpose down"); up.setTitle ("Transpose up"); down.onClick = [this] { step (-1); }; up.onClick = [this] { step (1); };
+    attachment.sendInitialUpdate();
+}
+void TransposeBox::step (int by) { attachment.setValueAsCompleteGesture ((float) juce::jlimit (-12, 12, value + by)); }
+void TransposeBox::resized() { down.setBounds (86, 0, 30, getHeight()); number.setBounds (120, 0, 52, getHeight()); up.setBounds (176, 0, 30, getHeight()); }
+void TransposeBox::paint (juce::Graphics& g) { g.setColour (cream); g.setFont (Fonts::of (fonts.title, 15.0f)); g.drawText ("Transpose", 0, 0, 78, getHeight(), juce::Justification::centredRight, false); }
+void TransposeBox::Number::paint (juce::Graphics& g)
+{   // a number on the marquee's letter board, lit when it is not 0
+    const auto r = getLocalBounds().toFloat().reduced (1); g.setColour (owner->value != 0 ? gold : cream); g.fillRoundedRectangle (r, 4); g.setColour (ink); g.drawRoundedRectangle (r, 4, 1.8f);
+    g.setFont (Fonts::of (owner->fonts.label, 18.0f)); g.drawText (owner->words(), getLocalBounds(), juce::Justification::centred, false);
+}
+
 // ---------------------------------------------------------------- the keys
 Keys::Keys (juce::MidiKeyboardState& s) : juce::MidiKeyboardComponent (s, horizontalKeyboard)
 {
@@ -197,6 +216,8 @@ MarqueeEditor::MarqueeEditor (MarqueeProcessor& p) : AudioProcessorEditor (&p), 
     midiFile.onClick = [this] { showSong (! roll.isVisible()); }; content.addAndMakeVisible (midiFile);
     roll.onClose = [this] { showSong (false); }; roll.onHeight = [this] { showSong (true, ! rollTall); }; content.addChildComponent (roll);
     player.setClickingTogglesState (false); player.onClick = [this] { processor.playRoll (! processor.isRollPlaying()); step (0); }; content.addAndMakeVisible (player);
+
+    transpose = std::make_unique<TransposeBox> (*st.getParameter ("transpose"), fonts); content.addAndMakeVisible (*transpose);
 
     auto percent = [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; };
     auto time = [] (double v) { return v >= 1000 ? juce::String (v / 1000, 1) + " s" : juce::String (juce::roundToInt (v)) + " ms"; };
@@ -307,7 +328,7 @@ void MarqueeEditor::paintBack (juce::Graphics& g)
     tag ("Pattern", pattern); tag ("Notes", harmony); tag ("Timing", timing); tag ("Player Piano", player);
 
     // the key bed
-    const auto k = keys.getBounds().toFloat(); g.setColour (ink); g.fillRoundedRectangle (k.expanded (8, 7), 6); g.setColour (red); g.fillRect (k.getX(), k.getY() - 4, k.getWidth(), 4.0f);
+    const auto k = keys.getBounds().toFloat(); g.setColour (ink); g.fillRoundedRectangle (k.expanded (8, 7).withTop (614), 6); g.setColour (juce::Colour (0xff6b3a20)); g.fillRoundedRectangle (k.expanded (4, 0).withTop (617).withBottom (k.getY() - 9), 4); grain (g, k.expanded (4, 0).withTop (617).withBottom (k.getY() - 9), ink.withAlpha (0.35f), 77, 34); g.setColour (red); g.fillRect (k.getX(), k.getY() - 4, k.getWidth(), 4.0f);
 }
 
 void MarqueeEditor::showSong (bool shown_, bool tall)
@@ -325,6 +346,6 @@ void MarqueeEditor::resized()
     const float top[8] { 362, 474, 562, 650, 738, 826, 914, 1010 }; for (int i = 0; i < 8; ++i) knobs[i]->placeAt (top[i], i == 0 ? 391.0f : 392.0f);
     for (int i = 0; i < 7; ++i) knobs[8 + i]->placeAt (67.0f + (float) i * 95, 530);
     for (int i = 0; i < 4; ++i) knobs[15 + i]->placeAt (753.0f + (float) i * 93, 530);
-    keys.setBounds (24, 630, 1052, 122); keys.setKeyWidth (1052.0f / 52.0f);
+    transpose->setBounds (baseW / 2 - 103, 619, 206, 26); keys.setBounds (24, 660, 1052, 122); keys.setKeyWidth (1052.0f / 52.0f);
     back.setBounds (content.getLocalBounds()); back.repaint();
 }

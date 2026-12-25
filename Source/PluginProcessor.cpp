@@ -42,6 +42,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MarqueeProcessor::createLayo
     knob ("width", "Width", 0, 150, 1, 100);
     knob ("room", "Room", 0, 100, 1, 18);
     knob ("level", "Level", -30, 12, 0.1f, 0);
+    layout.add (std::make_unique<juce::AudioParameterInt> (juce::ParameterID { "transpose", 2 }, "Transpose", -12, 12, 0));       // not in "order": presets leave it alone
     return layout;
 }
 
@@ -50,6 +51,7 @@ MarqueeProcessor::MarqueeProcessor()
 {
     choice = { apvts.getRawParameterValue ("first"), apvts.getRawParameterValue ("second") };
     for (auto* s : order) knobs.push_back (apvts.getRawParameterValue (s));
+    transpose = apvts.getRawParameterValue ("transpose");
     show.prepare (fs);
 }
 MarqueeProcessor::~MarqueeProcessor() { stopThread (4000); }
@@ -64,7 +66,7 @@ void MarqueeProcessor::prepareToPlay (double rate, int)
 {
     stopThread (4000);
     const bool sameRate = juce::exactlyEqual (rate, fs) && ready[0] >= 0;
-    fs = rate; show.prepare (rate); box.prepare (rate); both.ensureSize (4096); mine.ensureSize (4096);
+    fs = rate; show.prepare (rate); box.prepare (rate); both.ensureSize (4096); mine.ensureSize (4096); pressed.ensureSize (4096);
     for (int s = 0; s < 2; ++s)
         if (! sameRate || ready[(size_t) s] != wanted (s))
         {   // ready before the first note, also in a bounce. Twice, so nothing worked out for another rate stays behind
@@ -243,17 +245,36 @@ void MarqueeProcessor::keepTake()
     if (some) { s.builtIn = s.demo = false; recordedVersion = songVersion.load() + 1; setSong (std::move (s), false); }
 }
 
+void MarqueeProcessor::transposeMine()
+{
+    const int by = juce::roundToInt (transpose->load()); pressed.swapWith (mine); mine.clear();
+    for (const auto m : pressed)
+    {
+        const auto status = m.numBytes == 3 ? m.data[0] & 0xf0 : 0; const int channel = (m.data[0] & 0x0f) + 1, at = m.samplePosition;
+        if (status == 0x90 && m.data[2] > 0)
+        {
+            const auto r = transposer.press (channel, m.data[1], by);
+            if (r.end >= 0) mine.addEvent (juce::MidiMessage::noteOff (channel, r.end), at);
+            if (r.play >= 0) mine.addEvent (juce::MidiMessage::noteOn (channel, r.play, m.data[2]), at);
+        }
+        else if (status == 0x80 || status == 0x90) { if (const int n = transposer.release (channel, m.data[1]); n >= 0) mine.addEvent (juce::MidiMessage::noteOff (channel, n, status == 0x80 ? m.data[2] : (juce::uint8) 0), at); }
+        else if (status == 0xa0) { if (const int n = transposer.noteOf (channel, m.data[1]); n >= 0) mine.addEvent (juce::MidiMessage::aftertouchChange (channel, n, m.data[2]), at); }
+        else { if (status == 0xb0 && (m.data[1] == 120 || m.data[1] == 123)) transposer.clear(); mine.addEvent (m.data, m.numBytes, at); }
+    }
+}
+
 void MarqueeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
     const int total = buffer.getNumSamples(), outs = buffer.getNumChannels(); if (outs == 0 || total == 0) return;
     buffer.clear();
-    if (panic.exchange (false)) show.panic();
+    if (panic.exchange (false)) { show.panic(); transposer.clear(); }
     if (const juce::SpinLock::ScopedTryLockType sl (handLock); sl.isLocked())
         for (size_t s = 0; s < 2; ++s)
             if (handedNew[s] && spent[s] == nullptr && show.offer ((int) s, handed[s])) { std::swap (spent[s], handed[s]); handedNew[s] = false; ready[s] = show.pianoIn ((int) s); }
 
-    mine.clear(); mine.addEvents (midi, 0, total, 0); keys.processNextMidiBuffer (mine, 0, total, true);         // what you play, on a keyboard or on the panel
+    mine.clear(); mine.addEvents (midi, 0, total, 0); keys.processNextMidiBuffer (mine, 0, total, true);         // what you play, on a keyboard or on the panel. The panel shows the keys you press
+    transposeMine();                                                                                              // and from here on they are the notes you hear
     both.clear(); numHits = 0; turnRoll (both, total); for (const auto m : both) keys.processNextMidiEvent (m.getMessage()); both.addEvents (mine, 0, total, 0);
     auto s = read(); const double from = s.beat;
     float spare[512]; auto* left = buffer.getWritePointer (0); auto* right = outs > 1 ? buffer.getWritePointer (1) : nullptr;

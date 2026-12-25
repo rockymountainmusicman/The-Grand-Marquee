@@ -58,6 +58,20 @@ private:
     void flare (int bulb, float strength, bool second);
 };
 
+// Transpose, on the rail over the keys: one semitone a click, and a double-click on the number goes back to 0
+class TransposeBox final : public juce::Component
+{
+public:
+    TransposeBox (juce::RangedAudioParameter&, const Fonts&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void step (int by);
+    juce::String words() const { return (value > 0 ? "+" : "") + juce::String (value); }
+private:
+    struct Number final : juce::Component, juce::SettableTooltipClient { TransposeBox* owner = nullptr; void paint (juce::Graphics&) override; void mouseDoubleClick (const juce::MouseEvent&) override { owner->attachment.setValueAsCompleteGesture (0); } };
+    const Fonts& fonts; int value = 0; Number number; juce::TextButton down { "-" }, up { "+" }; juce::ParameterAttachment attachment;
+};
+
 // All 88 keys, to play with the mouse
 class Keys final : public juce::MidiKeyboardComponent, public juce::SettableTooltipClient
 {
@@ -80,7 +94,7 @@ public:
     marquee::SongView& getSongView() { return roll; }
     bool isInterestedInFileDrag (const juce::StringArray& f) override { return f.size() == 1 && marquee::SongView::isMidi (f[0]); }
     void filesDropped (const juce::StringArray& f, int, int) override { if (isInterestedInFileDrag (f)) { showSong (true, rollTall); roll.openFile (juce::File (f[0])); } }
-    static constexpr int baseW = 1100, baseH = 768;
+    static constexpr int baseW = 1100, baseH = 798;
 
 private:
     using SA = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -102,7 +116,7 @@ private:
     juce::TextButton player { "Play" }, midiFile { "MIDI" };
     marquee::SongView roll { processor, fonts }; bool rollTall = false;
     juce::ComboBox boards[2], pattern, harmony, timing;
-    marquee::Keys keys;
+    marquee::Keys keys; std::unique_ptr<marquee::TransposeBox> transpose;
     std::vector<std::unique_ptr<SA>> attachments; std::vector<std::unique_ptr<CA>> boxAttachments;
     int shown[2] { -1, -1 }; bool both = false; std::array<bool, 128> down {};
     juce::TooltipWindow tips { this, 600 };
