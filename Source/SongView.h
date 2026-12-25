@@ -79,7 +79,7 @@ private:
     void sound (int key, float touch);                              // hear the note you hold. key -1: let go
     void look (double newLeft, int newTop);
     void zoom (double factor, float aroundX);
-    void open(); void save(); void trouble (const juce::String&);
+    void open(); void save(); void dragOut(); void trouble (const juce::String&);
     void scrollBarMoved (juce::ScrollBar*, double start) override { left = start; repaint(); }
 
     MarqueeProcessor& processor; const Fonts& fonts;

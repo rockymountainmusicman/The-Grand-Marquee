@@ -27,11 +27,7 @@ SongView::SongView (MarqueeProcessor& p, const Fonts& f) : processor (p), fonts 
     button (load, "Open a MIDI file or a score (MusicXML). You can also drop one anywhere on the window", [this] { open(); });
     button (store, "Save the song as a MIDI file, for your DAW", [this] { save(); });
     handle.setTooltip ("Drag this onto a track in your DAW: it carries the whole song as MIDI. DAW Sync goes off then, because the track plays it"); handle.setTitle ("Drag to DAW"); addAndMakeVisible (handle);
-    handle.onDrag = [this]
-    {   // once it is on a track the DAW plays it, so the song in here stops following: nobody wants to hear it twice
-        if (const auto f = carry(); f.existsAsFile()) juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, &handle, [safe = juce::Component::SafePointer<SongView> (this)]
-        { if (safe != nullptr && ! safe->getTopLevelComponent()->getScreenBounds().contains (juce::Desktop::getMousePosition())) { safe->processor.clock.on = false; safe->showSettings(); } });
-    };
+    handle.onDrag = [this] { dragOut(); };
     button (height, "More or less room for the notes", [this] { if (onHeight) onHeight(); });
     button (close, "Back to the marquee. The song keeps playing", [this] { if (onClose) onClose(); });
     button (closer, "Closer (or Ctrl and the mouse wheel)", [this] { if (scoreShown) music.setSpace (music.getSpace() * 1.15f); else zoom (1.4, paper().getCentreX()); }); button (farther, "Farther away", [this] { if (scoreShown) music.setSpace (music.getSpace() / 1.15f); else zoom (1 / 1.4, paper().getCentreX()); });
@@ -107,6 +103,14 @@ juce::File SongView::carry()
 {
     if (song.notes.empty()) return {}; const auto name = juce::File::createLegalFileName (song.name).trim(); const auto file = carried().getChildFile ((name.isEmpty() ? juce::String ("Song") : name) + ".mid");
     if (! carried().createDirectory() || ! file.deleteFile()) return {}; juce::FileOutputStream out (file); return out.openedOk() && song.write (out) ? file : juce::File();
+}
+void SongView::dragOut()
+{   // once it is on a track the DAW plays it, so the song in here stops following: nobody wants to hear it twice
+    const auto f = carry(); if (! f.existsAsFile()) return;
+    juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, &handle, [safe = juce::Component::SafePointer<SongView> (this)]
+    {
+        if (safe != nullptr && ! safe->getTopLevelComponent()->getScreenBounds().contains (juce::Desktop::getMousePosition())) { safe->processor.clock.on = false; safe->showSettings(); }
+    });
 }
 void SongView::open()
 {
