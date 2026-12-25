@@ -20,7 +20,8 @@ static std::shared_ptr<const House> house (int k, double rate)            // eac
 }
 struct Rig
 {
-    Show p; Settings s; double fs; std::vector<float> l, r; std::vector<std::pair<size_t, Light>> pops;
+    std::unique_ptr<Show> own { std::make_unique<Show>() }; Show& p { *own };        // too big for the 1 MB stack of a Windows program
+    Settings s; double fs; std::vector<float> l, r; std::vector<std::pair<size_t, Light>> pops;
     Rig (int a, int b, double rate) : fs (rate) { p.prepare (rate); auto x = house (a, rate), y = house (b, rate); p.offer (0, x); p.offer (1, y); s.room = 0; s.strings = 0; s.age = 0; s.level = 1; }
     void run (double seconds, int block = 256) { for (int left = (int) (seconds * fs); left > 0; left -= block) { const int n = std::min (block, left); const size_t at = l.size(); l.resize (at + (size_t) n); r.resize (at + (size_t) n); p.render (&l[at], &r[at], n, s, [&] (Light q) { pops.push_back ({ at, q }); }); if (s.playing) s.beat += n / fs * s.bpm / 60; } }
 };
