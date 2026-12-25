@@ -32,7 +32,7 @@ public:
 
     static juce::MemoryBlock toMidi (const Sheet& sheet)
     {
-        using M = juce::MidiMessage; constexpr double ticks = 960; juce::MidiFile file; file.setTicksPerQuarterNote (960); juce::MidiMessageSequence lead; std::vector<juce::MidiMessageSequence> tracks ((size_t) sheet.staves);
+        using M = juce::MidiMessage; static constexpr double ticks = 960; juce::MidiFile file; file.setTicksPerQuarterNote (960); juce::MidiMessageSequence lead; std::vector<juce::MidiMessageSequence> tracks ((size_t) sheet.staves);
         auto put = [] (juce::MidiMessageSequence& t, M m, double beat) { m.setTimeStamp (std::round (juce::jmax (0.0, beat) * ticks)); t.addEvent (m); };
         put (lead, M::textMetaEvent (3, sheet.title), 0); int top = 0, under = 0, fifths = 99; bool tempo = false; struct Sound { double at, end; int key; float touch; }; std::vector<std::vector<Sound>> sounds ((size_t) sheet.staves); std::map<std::pair<int, int>, std::pair<int, size_t>> open; std::vector<float> loud ((size_t) sheet.staves, 0.62f);
         std::vector<int> blockOf ((size_t) sheet.staves); for (int s = 0; s < sheet.staves; ++s) { blockOf[(size_t) s] = s; for (const auto& b : sheet.braces) if (s >= b.first && s <= b.second) blockOf[(size_t) s] = b.first; }
