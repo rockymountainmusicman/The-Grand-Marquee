@@ -1,0 +1,263 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+
+using namespace marquee;
+
+namespace
+{
+    const char* const order[] = { "blend", "dazzle", "lights", "size", "scatter", "wander", "spread", "linger", "snap", "pattern", "harmony", "timing",
+                                  "touch", "hammer", "knock", "strings", "age", "release", "bright", "width", "room", "level" };
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout MarqueeProcessor::createLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    using R = juce::NormalisableRange<float>;
+    auto id = [] (const char* s) { return juce::ParameterID { s, 1 }; };
+    auto knob = [&] (const char* s, const char* name, float lo, float hi, float step, float def, float centre = 0)
+    { R r (lo, hi, step); if (centre > 0) r.setSkewForCentre (centre); layout.add (std::make_unique<juce::AudioParameterFloat> (id (s), name, r, def)); };
+    auto list = [&] (const char* s, const char* name, const juce::StringArray& items, int def) { layout.add (std::make_unique<juce::AudioParameterChoice> (id (s), name, items, def)); };
+    juce::StringArray names; for (const auto& k : pianos()) names.add (k.name);
+
+    list ("first", "First Piano", names, 0); list ("second", "Second Piano", names, 1);
+    knob ("blend", "Blend", 0, 100, 1, 0);
+    knob ("dazzle", "Dazzle", 0, 100, 1, 0);
+    knob ("lights", "Lights", 1, 60, 0.1f, 14, 14);
+    knob ("size", "Size", 15, 800, 1, 140, 140);
+    knob ("scatter", "Scatter", 0, 100, 1, 40);
+    knob ("wander", "Wander", 0, 100, 1, 6, 20);
+    knob ("spread", "Spread", 0, 100, 1, 70);
+    knob ("linger", "Linger", 0.05f, 8, 0.01f, 0.6f, 1);
+    knob ("snap", "Snap", 0, 100, 1, 20);
+    list ("pattern", "Pattern", { "Twinkle", "Chase Up", "Chase Down", "Bouncing Ball", "Searchlight" }, twinkle);
+    list ("harmony", "Notes", { "Same Note", "Octaves", "Fifths", "Major", "Minor", "Five Notes", "Keys You Hold" }, octaves);
+    list ("timing", "Timing", { "Free", "1/4", "1/8", "1/8 Triplet", "1/16", "1/16 Triplet", "1/32" }, freeTime);
+    knob ("touch", "Touch", 0, 100, 1, 50);
+    knob ("hammer", "Hammer", -100, 100, 1, 0);
+    knob ("knock", "Knock", 0, 200, 1, 100);
+    knob ("strings", "Strings", 0, 100, 1, 50);
+    knob ("age", "Age", 0, 100, 1, 15);
+    knob ("release", "Dampers", 20, 500, 1, 100, 100);
+    knob ("bright", "Bright", -12, 12, 0.1f, 0);
+    knob ("width", "Width", 0, 150, 1, 100);
+    knob ("room", "Room", 0, 100, 1, 18);
+    knob ("level", "Level", -30, 12, 0.1f, 0);
+    return layout;
+}
+
+MarqueeProcessor::MarqueeProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)), juce::Thread ("Marquee"), apvts (*this, nullptr, "STATE", createLayout())
+{
+    choice = { apvts.getRawParameterValue ("first"), apvts.getRawParameterValue ("second") };
+    for (auto* s : order) knobs.push_back (apvts.getRawParameterValue (s));
+    show.prepare (fs);
+}
+MarqueeProcessor::~MarqueeProcessor() { stopThread (4000); }
+
+bool MarqueeProcessor::isBusesLayoutSupported (const BusesLayout& l) const
+{
+    const auto out = l.getMainOutputChannelSet();
+    return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+}
+
+void MarqueeProcessor::prepareToPlay (double rate, int)
+{
+    stopThread (4000);
+    const bool sameRate = juce::exactlyEqual (rate, fs) && ready[0] >= 0;
+    fs = rate; show.prepare (rate); both.ensureSize (4096);
+    for (int s = 0; s < 2; ++s)
+        if (! sameRate || ready[(size_t) s] != wanted (s))
+        {   // ready before the first note, also in a bounce. Twice, so nothing worked out for another rate stays behind
+            const int w = wanted (s); const auto made = House::make (w, rate);
+            for (int i = 0; i < 2; ++i) { auto r = made; show.offer (s, r); }
+            const juce::SpinLock::ScopedLockType sl (handLock); handedNew[(size_t) s] = false; handed[(size_t) s] = nullptr; ready[(size_t) s] = w;
+        }
+    startThread (juce::Thread::Priority::normal);
+}
+
+void MarqueeProcessor::run()
+{
+    std::array<int, 2> made { ready[0].load(), ready[1].load() };
+    while (! threadShouldExit())
+    {
+        { std::shared_ptr<const Performance> old; const juce::SpinLock::ScopedLockType sl (handLock); if (! nextRollNew) std::swap (old, nextRoll); }
+        for (int s = 0; s < 2; ++s)
+        {
+            const auto q = (size_t) s; std::shared_ptr<const House> old, fresh;
+            { const juce::SpinLock::ScopedLockType sl (handLock); std::swap (old, spent[q]); }            // freed here, outside the lock
+            old = nullptr;
+            if (const int w = wanted (s); w != made[q])
+            {
+                fresh = House::make (w, fs); made[q] = w;
+                const juce::SpinLock::ScopedLockType sl (handLock); std::swap (handed[q], fresh); handedNew[q] = true;
+            }
+        }
+        wait (15);
+    }
+}
+
+Settings MarqueeProcessor::read()
+{
+    size_t n = 0; auto next = [&] { return knobs[n++]->load(); };
+    Settings s;
+    s.blend = next() / 100; s.dazzle = next() / 100; s.lights = next(); s.sizeMs = next(); s.scatter = next() / 100; s.wander = next(); s.spread = next() / 100; s.linger = next(); s.snap = next() / 100;
+    s.pattern = (int) next(); s.harmony = (int) next(); s.timing = (int) next();
+    s.touch = next() / 100; s.hammer = next() / 100; s.knock = next() / 100; s.strings = next() / 100; s.age = next() / 100; s.release = next() / 100;
+    s.bright = next(); s.width = next() / 100; s.room = next() / 100; s.level = juce::Decibels::decibelsToGain (next());
+    if (auto* head = getPlayHead())
+        if (const auto at = head->getPosition())
+        {
+            if (const auto b = at->getBpm()) s.bpm = juce::jlimit (20.0, 400.0, *b);
+            if (const auto b = at->getPpqPosition()) { s.beat = *b; s.playing = at->getIsPlaying(); }
+        }
+    return s;
+}
+
+void MarqueeProcessor::event (const juce::MidiMessage& m, const Settings& s)
+{
+    if (m.isNoteOn()) show.noteOn (m.getNoteNumber(), m.getFloatVelocity(), s);
+    else if (m.isNoteOff()) show.noteOff (m.getNoteNumber());
+    else if (m.isControllerOfType (64)) show.setPedal ((float) m.getControllerValue() / 127.0f);        // a pedal that sends half-way positions gives half pedalling
+    else if (m.isControllerOfType (66)) show.setSostenuto (m.getControllerValue() >= 64);
+    else if (m.isControllerOfType (67)) show.setSoft (m.getControllerValue() >= 64);
+    else if (m.isAllSoundOff()) show.panic();
+    else if (m.isAllNotesOff()) { show.setPedal (0); for (int k = 0; k < 128; ++k) show.noteOff (k); }
+}
+
+// The player piano presses the same keys you do, so they move on the panel too.
+void MarqueeProcessor::setSong (Song fresh, bool isNew)
+{
+    if (isNew) { rollWanted = false; rollFrom = 0; rollAt = 0; }
+    std::shared_ptr<const Performance> made = std::make_shared<const Performance> (fresh);
+    { const juce::ScopedLock sl (songLock); song = std::move (fresh); }
+    { const juce::SpinLock::ScopedLockType sl (handLock); std::swap (nextRoll, made); nextRollNew = true; }     // whatever was there is freed out here
+    ++songVersion;
+}
+
+void MarqueeProcessor::letGo (juce::MidiBuffer& out)
+{
+    using M = juce::MidiMessage;
+    out.addEvent (M::controllerEvent (1, 64, 0), 0); out.addEvent (M::pitchWheel (1, 8192), 0); out.addEvent (M::controllerEvent (1, 1, 0), 0);
+    for (int k = 0; k < 128; ++k) if (std::exchange (rollHolds[(size_t) k], false)) out.addEvent (M::noteOff (1, k), 0);
+}
+
+void MarqueeProcessor::findPlace (juce::MidiBuffer& out, double beat)
+{
+    const auto& e = roll->events; rollBeat = beat; rollTempo = 0; rollNext = 0; const juce::MidiMessage *pedal = nullptr, *bend = nullptr, *wheel = nullptr;
+    for (; rollNext < e.size() && e[rollNext].beat < beat; ++rollNext) { const auto& m = e[rollNext].message; if (m.isPitchWheel()) bend = &m; else if (m.isControllerOfType (64)) pedal = &m; else if (m.isController()) wheel = &m; }
+    for (auto* m : { pedal, bend, wheel }) if (m != nullptr) out.addEvent (*m, 0);
+}
+
+void MarqueeProcessor::turnRoll (juce::MidiBuffer& out, int samples)
+{
+    bool edited = false;
+    if (const juce::SpinLock::ScopedTryLockType sl (handLock); sl.isLocked() && nextRollNew) { std::swap (roll, nextRoll); nextRollNew = false; edited = true; }
+    const bool want = rollWanted.load(), moved = rollMoved.exchange (false);
+    if (want && ! rolling) { rolling = true; const double from = rollFrom.load(); findPlace (out, from > 0 ? from : -0.3); }
+    else if (! want && rolling) { rolling = false; letGo (out); }
+    else if (rolling && (moved || edited)) { letGo (out); findPlace (out, moved ? rollFrom.load() : rollBeat); }
+    if (! rolling) return;
+
+    const auto& e = roll->events; const auto& t = roll->tempos;
+    for (double at = 0;;)
+    {
+        while (rollTempo + 1 < t.size() && t[rollTempo + 1].beat <= rollBeat) ++rollTempo;
+        const double perSample = t[rollTempo].bpm / 60 / fs, whole = rollBeat + (samples - at) * perSample; const bool change = rollTempo + 1 < t.size() && t[rollTempo + 1].beat < whole;
+        const double end = change ? t[rollTempo + 1].beat : whole;
+        for (; rollNext < e.size() && e[rollNext].beat < end; ++rollNext)
+        {
+            const auto& m = e[rollNext].message; if (m.isNoteOnOrOff()) { auto& holds = rollHolds[(size_t) m.getNoteNumber()]; if (m.isNoteOff() && ! holds) continue; holds = m.isNoteOn(); }
+            out.addEvent (m, juce::jlimit (0, samples - 1, (int) (at + (e[rollNext].beat - rollBeat) / perSample)));
+        }
+        at += (end - rollBeat) / perSample; rollBeat = end; if (! change) break;
+    }
+    rollAt = juce::jmax (0.0, rollBeat); if (rollBeat > roll->end) { rolling = false; rollWanted = false; rollFrom = 0; rollAt = 0; letGo (out); }
+}
+
+void MarqueeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int total = buffer.getNumSamples(), outs = buffer.getNumChannels(); if (outs == 0 || total == 0) return;
+    buffer.clear();
+    if (panic.exchange (false)) show.panic();
+    if (const juce::SpinLock::ScopedTryLockType sl (handLock); sl.isLocked())
+        for (size_t s = 0; s < 2; ++s)
+            if (handedNew[s] && spent[s] == nullptr && show.offer ((int) s, handed[s])) { std::swap (spent[s], handed[s]); handedNew[s] = false; ready[s] = show.pianoIn ((int) s); }
+
+    both.clear(); both.addEvents (midi, 0, total, 0); turnRoll (both, total); keys.processNextMidiBuffer (both, 0, total, true);
+    auto s = read(); const double from = s.beat;
+    float spare[512]; auto* left = buffer.getWritePointer (0); auto* right = outs > 1 ? buffer.getWritePointer (1) : nullptr;
+    auto play = [&] (int at, int end)
+    {
+        while (at < end)
+        {
+            const int n = juce::jmin (512, end - at); s.beat = from + at / fs * s.bpm / 60;
+            show.render (left + at, right != nullptr ? right + at : spare, n, s, [this] (Light p) { if (const auto w = lightFifo.write (1); w.blockSize1 > 0) lights[(size_t) w.startIndex1] = p; });
+            if (right == nullptr) for (int i = 0; i < n; ++i) left[at + i] = 0.5f * (left[at + i] + spare[i]);
+            at += n;
+        }
+    };
+    int at = 0;
+    for (const auto m : both) { const int when = juce::jlimit (at, total, m.samplePosition); play (at, when); at = when; event (m.getMessage(), s); }
+    play (at, total);
+    midi.clear();
+}
+
+bool MarqueeProcessor::nextLight (Light& p) { const auto r = lightFifo.read (1); if (r.blockSize1 == 0) return false; p = lights[(size_t) r.startIndex1]; return true; }
+
+// ---------------------------------------------------------------- presets and sessions
+namespace
+{
+    // in the order of "order", after the two pianos
+    struct Preset { const char* name; int first, second; std::array<float, 22> v; };
+    const Preset presetTable[] = {
+        // blend dazzle lights size scatter wander spread linger snap | pattern notes timing | touch hammer knock strings age dampers bright width room level
+        { "Studio Grand", 0, 1, { 0, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  50, 0, 100, 50, 15, 100, 0, 100, 14, 0 } },
+        { "Concert Grand", 1, 0, { 0, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  50, 0, 90, 60, 12, 110, 0, 105, 34, 0 } },
+        { "Vienna After Dark", 2, 1, { 0, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  50, -20, 70, 65, 12, 130, -1, 100, 30, -1 } },
+        { "Titanium Strings", 3, 1, { 0, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  50, 10, 80, 75, 8, 120, 1, 115, 24, 0 } },
+        { "Grandmother's Parlor", 4, 1, { 0, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  45, 0, 120, 55, 38, 100, 0, 80, 12, 1 } },
+        { "Speakeasy", 4, 0, { 0, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  40, 35, 150, 35, 88, 80, 2, 70, 16, -1 } },
+        { "Felt Slippers", 1, 4, { 30, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  55, -85, 160, 50, 15, 140, -3, 90, 22, 3 } },
+        { "Cut Through the Band", 0, 3, { 25, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  35, 45, 110, 25, 15, 80, 3, 100, 8, 0 } },
+        { "Two Pianists", 2, 3, { 50, 0, 14, 140, 40, 6, 70, .6f, 20,  twinkle, octaves, freeTime,  50, 0, 90, 60, 20, 110, 0, 125, 26, 0 } },
+        { "House Lights", 1, 3, { 20, 30, 10, 340, 50, 5, 90, 1.8f, 0,  twinkle, octaves, freeTime,  50, -20, 80, 60, 15, 140, 0, 110, 36, 0 } },
+        { "Opening Night", 3, 0, { 30, 65, 18, 90, 55, 6, 95, 1, 60,  twinkle, octaves, freeTime,  50, 10, 80, 60, 10, 120, 1, 115, 34, 0 } },
+        { "Chasing Bulbs", 0, 3, { 20, 65, 14, 150, 5, 2, 70, .6f, 55,  chaseUp, majorChord, sixteenth,  50, 0, 80, 40, 10, 100, 1, 110, 28, -2 } },
+        { "Curtain Falling", 1, 2, { 40, 70, 14, 170, 8, 3, 85, .8f, 45,  chaseDown, pentatonic, sixteenthTriplet,  50, -10, 70, 50, 12, 120, 0, 110, 36, -2 } },
+        { "Follow the Ball", 0, 4, { 20, 75, 14, 110, 0, 2, 60, 2.2f, 75,  bouncingBall, unison, freeTime,  50, 10, 90, 40, 15, 110, 1, 100, 34, -2 } },
+        { "Searchlights", 2, 3, { 50, 65, 14, 280, 10, 4, 100, 1.6f, 20,  searchlight, fifths, eighthTriplet,  50, -10, 70, 70, 10, 150, 0, 120, 44, 0 } },
+        { "Ushers Whispering", 4, 2, { 50, 100, 30, 60, 100, 12, 100, 2, 40,  twinkle, pentatonic, freeTime,  50, -40, 60, 60, 30, 150, -1, 120, 50, 0 } },
+        { "Silver Screen", 2, 3, { 50, 100, 22, 650, 80, 12, 100, 5, 0,  twinkle, fifths, freeTime,  50, -50, 30, 80, 15, 250, -3, 130, 68, 2 } },
+        { "Rain on the Awning", 3, 0, { 40, 95, 36, 28, 100, 8, 100, 1.6f, 90,  twinkle, pentatonic, freeTime,  50, 0, 60, 60, 10, 120, 3, 120, 48, 1 } },
+    };
+}
+int MarqueeProcessor::getNumPresets() const { return (int) std::size (presetTable); }
+juce::String MarqueeProcessor::getPresetName (int i) const { return juce::isPositiveAndBelow (i, getNumPresets()) ? juce::String (presetTable[i].name) : juce::String(); }
+static void setTo (juce::AudioProcessorValueTreeState& s, const char* id, float v) { auto* p = s.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (v)); }
+void MarqueeProcessor::applyPreset (int i)
+{
+    if (! juce::isPositiveAndBelow (i, getNumPresets())) return;
+    const auto& t = presetTable[i]; setTo (apvts, "first", (float) t.first); setTo (apvts, "second", (float) t.second);
+    for (size_t n = 0; n < std::size (order); ++n) setTo (apvts, order[n], t.v[n]);
+}
+void MarqueeProcessor::choosePiano (int slot, int which) { setTo (apvts, slot == 0 ? "first" : "second", (float) juce::jlimit (0, numPianos - 1, which)); }
+
+juce::AudioProcessorEditor* MarqueeProcessor::createEditor() { return new MarqueeEditor (*this); }
+void MarqueeProcessor::getStateInformation (juce::MemoryBlock& dest)
+{   // the song goes with the session. Saved presets leave it out (UserPresets.h)
+    if (auto xml = apvts.copyState().createXml()) { const auto now = getSong(); xml->setAttribute ("song", now.builtIn ? juce::String() : now.toText()); xml->setAttribute ("songName", now.name); copyXmlToBinary (*xml, dest); }
+}
+void MarqueeProcessor::setStateInformation (const void* data, int size)
+{
+    auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
+    if (xml->hasAttribute ("song"))
+    {
+        Song s; const auto text = xml->getStringAttribute ("song");
+        if (text.isEmpty()) { if (! getSong().builtIn) setSong (Song::moonlightSonata(), true); }
+        else if (Song::fromText (text, xml->getStringAttribute ("songName"), s)) setSong (std::move (s), true);
+        xml->removeAttribute ("song"); xml->removeAttribute ("songName");
+    }
+    apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new MarqueeProcessor(); }
