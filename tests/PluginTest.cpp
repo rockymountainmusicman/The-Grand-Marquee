@@ -1,6 +1,7 @@
 // Draws the panel to PNG, checks the plugin itself, and records the listening clip.   PluginTest <folder>
 #include "PluginEditor.h"
 #include "ScoreTest.h"
+#include "SyncTest.h"
 #include <cstdio>
 
 static int fails = 0;
@@ -84,6 +85,12 @@ int main (int argc, char** argv)
         v.mouseDoubleClick (mouse (spot (3.6, 58), spot (3.6, 58), 2)); now = w.getSong(); CHECK (now.notes.size() == 5 && now.notes[4].key == 58 && std::abs (now.notes[4].at - 3.5) < 1e-6 && now.notes[4].channel == 2, "a note is added"); shot ("edited");
         v.mouseDoubleClick (mouse (spot (3.6, 58), spot (3.6, 58), 2)); CHECK (w.getSong().notes.size() == 4, "a note is removed"); const juce::KeyPress z ('z', juce::ModifierKeys::commandModifier, 0); for (int i = 0; i < 4; ++i) v.keyPressed (z); CHECK (bytes (w.getSong()) == bytes (s), "undo goes all the way back");
         v.keyPressed ({ 'a', juce::ModifierKeys::commandModifier, 0 }); v.keyPressed (juce::KeyPress (juce::KeyPress::upKey)); CHECK (w.getSong().notes[0].key == 61 && w.getSong().notes[3].key == 64, "arrows move the chosen notes"); ed->showSong (true, true); shot ("tall"); play (w, {}, 96000); for (int k = 0; k < 128; ++k) CHECK (! w.keys.isNoteOn (1, k), "the roll leaves no key down");
+    }
+    synctest::all<MarqueeProcessor, marquee::Song> ([] (bool ok, const juce::String& what) { CHECK (ok, "sync: " + what); }, [] (auto& p) { return p.isRollPlaying(); }, [] (auto& p) { return p.rollPosition(); }, [] (auto& p, bool go) { p.playRoll (go); });
+    {   // the song to drag out, and our Moonlight, which does not start by itself
+        MarqueeProcessor w; w.setPlayConfigDetails (0, 2, 48000, 480); w.prepareToPlay (48000, 480); synctest::Daw daw; daw.playing = true; w.setPlayHead (&daw); play (w, {}, 4800, 480); CHECK (! w.isRollPlaying(), "sync: Moonlight waits to be asked"); std::unique_ptr<MarqueeEditor> ed (dynamic_cast<MarqueeEditor*> (w.createEditor())); ed->showSong (true); ed->step (0.03f);
+        const auto out = ed->getSongView().carry(); juce::MemoryBlock b; juce::MemoryOutputStream o; w.getSong().write (o); CHECK (out.getFileName() == w.getSong().name + ".mid" && out.loadFileAsData (b) && b == o.getMemoryBlock(), "the file to drag out is the song"); CHECK (! ed->isInterestedInFileDrag ({ out.getFullPathName() }), "it is not dropped on itself"); out.deleteFile();
+        juce::FileOutputStream f (dir.getChildFile ("sync.png")); f.setPosition (0); f.truncate(); juce::PNGImageFormat().writeImageToStream (ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.5f), f); w.setPlayHead (nullptr);
     }
     {   // sheet music
         scoretest::all<marquee::Song> ([] (bool ok, const juce::String& what) { CHECK (ok, "score: " + what); });

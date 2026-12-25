@@ -3,7 +3,7 @@
 ;   app           C:\Program Files\Umberfield Audio\The Grand Marquee, with a Desktop shortcut you can untick
 ; Versions from before the Umberfield Audio folder are removed first, so no plugin is there twice. Presets and settings are kept.
 #ifndef MyVersion
-  #define MyVersion "0.4.0"
+  #define MyVersion "0.5.0"
 #endif
 #define MyApp "The Grand Marquee"
 #define MyVst3 "The Grand Marquee.vst3"

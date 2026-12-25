@@ -10,6 +10,20 @@ namespace marquee
 {
 struct Fonts;
 
+// take hold of this and drop it on a track in the DAW: it carries the song as a MIDI file
+class Handle final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit Handle (const Fonts& f) : fonts (f) { setMouseCursor (juce::MouseCursor::DraggingHandCursor); }
+    std::function<void()> onDrag;
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override { going = false; }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! going && e.getDistanceFromDragStart() > 6) { going = true; if (onDrag) onDrag(); } }
+    void enablementChanged() override { repaint(); }
+private:
+    const Fonts& fonts; bool going = false;
+};
+
 class SongView final : public juce::Component, public juce::SettableTooltipClient, private juce::ScrollBar::Listener
 {
 public:
@@ -23,6 +37,8 @@ public:
     void showScore (bool);                                          // sheet music in place of the paper with the notes
     score::ScoreView& getScoreForTests() { return music; }
     void setTall (bool);
+    static juce::File carried();                                    // where a song waits while it is dragged out
+    juce::File carry();                                             // puts it there
     juce::Rectangle<float> paperForTests() const { return paper(); }
     juce::Point<float> spotForTests (double beat, int key) const { return { xOf (beat), yOf (key) + high * 0.5f }; }
 
@@ -70,9 +86,9 @@ private:
     Song song, before; std::vector<bool> chosen; std::vector<Song> undos, redos; std::vector<double> lines; int version = -1;
     double left = 0, wide = 40; float high = 7; int top = 84; bool tall = false;
     Doing doing = Doing::nothing; int held = -1, sounding = -1; juce::Point<float> from; juce::Rectangle<float> mark; float shownAt = -1; bool playing = false; double touchFrom = 0;
-    juce::TextButton play { "Play" }, back { "Undo" }, moonlight { "Moonlight" }, load { "Open MIDI" }, store { "Save MIDI" }, height { "Taller" }, close { "Close" }, closer { "+" }, farther { "-" }, rec { "Record" }, fresh { "New" }, tidy { "Tidy" }, click { "Click" };
-    juce::ComboBox grid, beat; juce::Slider tempo, loud, swing; std::vector<Note> take; bool wasRecording = false; juce::Slider touch; juce::ScrollBar bar { false };
-    juce::TextButton sheet { "Score" }; score::ScoreView music; bool scoreShown = false; int sheetVersion = -1; juce::String shownTitle; void showMusic();
+    juce::TextButton play { "Play" }, back { "Undo" }, moonlight { "Moonlight" }, load { "Open MIDI" }, store { "Save MIDI" }, height { "Taller" }, close { "Close" }, closer { "+" }, farther { "-" }, rec { "Record" }, fresh { "New" }, tidy { "Tidy" }, click { "Click" }, sync { "DAW Sync" };
+    Handle handle; juce::ComboBox grid, beat; juce::Slider tempo, loud, swing; std::vector<Note> take; bool wasRecording = false; juce::Slider touch; juce::ScrollBar bar { false };
+    juce::TextButton sheet { "Score" }; score::ScoreView music; bool scoreShown = false; int sheetVersion = -1; juce::String shownTitle; void showMusic(); double led = 0;      // the DAW's tempo, while it leads
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SongView)

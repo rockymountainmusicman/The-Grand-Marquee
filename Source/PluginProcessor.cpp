@@ -157,22 +157,29 @@ void MarqueeProcessor::turnRoll (juce::MidiBuffer& out, int samples)
 {
     bool edited = false;
     if (const juce::SpinLock::ScopedTryLockType sl (handLock); sl.isLocked() && nextRollNew) { std::swap (roll, nextRoll); nextRollNew = false; edited = true; }
+    clock.look (getPlayHead()); const bool alone = recording && ! alongside;                       // a take that was begun without the DAW is left in peace
+    if (clock.started && ! alone && ! roll->demo) rollWanted = true; else if (clock.stopped && ! alone) rollWanted = false;         // our Moonlight waits until you ask for it
     const bool want = rollWanted.load(), moved = rollMoved.exchange (false);
     if (want && recordWanted.exchange (false))
     {
         if (recording.exchange (false)) { recordEnd = rollBeat; recordDone = true; }
-        letGo (out); rolling = true; recording = true; recordFrom = rollFrom.load(); findPlace (out, rollFrom.load() - countIn.load());
+        letGo (out); rolling = true; recording = true; alongside = clock.playing;
+        if (alongside) { recordFrom = barOf (clock.beat); findPlace (out, clock.beat); }       // the DAW is running: straight in, at its place
+        else { recordFrom = rollFrom.load(); findPlace (out, rollFrom.load() - countIn.load()); }
     }
-    else if (want && ! rolling) { rolling = true; const double from = rollFrom.load(); findPlace (out, from > 0 ? from : -0.3); }
+    else if (want && ! rolling) { rolling = true; const double from = rollFrom.load(); findPlace (out, clock.playing ? clock.beat : from > 0 ? from : -0.3); }
     else if (! want && rolling) { rolling = false; letGo (out); if (recording) { recordEnd = rollBeat; recordDone = true; recording = false; } }
     else if (rolling && (moved || edited)) { letGo (out); findPlace (out, moved && ! recording ? rollFrom.load() : rollBeat); }
     if (! rolling) return;
+    const bool follows = clock.playing && ! (recording && ! alongside);
+    if (follows && std::abs (clock.beat - rollBeat) > 0.1) { letGo (out); findPlace (out, clock.beat); if (recording) recordFrom = juce::jmin (recordFrom.load(), barOf (clock.beat)); }      // the DAW jumped, or went round its loop
+    const double steady = ! clock.there ? 0.0 : ! follows ? clock.bpm / 60 / fs : juce::jmax (1.0e-9, (clock.beat + samples * clock.bpm / 60 / fs - rollBeat) / samples);      // up to exactly where the DAW will be
 
     const auto& e = roll->events; const auto& t = roll->tempos;
     for (double at = 0;;)
     {
         while (rollTempo + 1 < t.size() && t[rollTempo + 1].beat <= rollBeat) ++rollTempo;
-        const double perSample = t[rollTempo].bpm / 60 / fs, whole = rollBeat + (samples - at) * perSample; const bool change = rollTempo + 1 < t.size() && t[rollTempo + 1].beat < whole;
+        const double perSample = steady > 0 ? steady : t[rollTempo].bpm / 60 / fs, whole = rollBeat + (samples - at) * perSample; const bool change = steady <= 0 && rollTempo + 1 < t.size() && t[rollTempo + 1].beat < whole;
         const double end = change ? t[rollTempo + 1].beat : whole;
         for (; rollNext < e.size() && e[rollNext].beat < end; ++rollNext)
         {
@@ -182,7 +189,7 @@ void MarqueeProcessor::turnRoll (juce::MidiBuffer& out, int samples)
         if (at <= 0 && recording) capture (mine, rollBeat, perSample);
         strike (rollBeat, end, at, perSample); at += (end - rollBeat) / perSample; rollBeat = end; if (! change) break;
     }
-    rollAt = juce::jmax (0.0, rollBeat); if (rollBeat > roll->end && ! recording && ! roll->empty) { rolling = false; rollWanted = false; rollFrom = 0; rollAt = 0; letGo (out); }
+    rollAt = juce::jmax (0.0, rollBeat); if (rollBeat > roll->end && ! follows && ! recording && ! roll->empty) { rolling = false; rollWanted = false; rollFrom = 0; rollAt = 0; letGo (out); }
 }
 
 // ---------------------------------------------------------------- the rhythm box and the recorder
@@ -236,7 +243,7 @@ void MarqueeProcessor::keepTake()
         const juce::ScopedLock sl (songLock); const double end = recordEnd.load(); some = ! take.empty();
         if (some)
         {
-            s.written = nullptr;
+            if (const double led = clock.tempo(); led > 0 && s.notes.empty()) s.setTempo (juce::jlimit (20.0, 300.0, led)); s.written = nullptr;
             const int track = s.tracks > 1 ? s.tracks++ : 0, channel = s.notes.empty() || track > 0 ? 1 : s.notes.front().channel;             // a song with several tracks gets one more
             for (auto n : take) { if (n.length <= 0) n.length = juce::jmax (0.03, end - n.at); n.track = track; n.channel = channel; s.notes.push_back (n); }
             for (auto e : takeExtras) { e.track = track; e.message.setChannel (channel); s.extras.push_back (e); }
@@ -340,7 +347,7 @@ void MarqueeProcessor::choosePiano (int slot, int which) { setTo (apvts, slot ==
 juce::AudioProcessorEditor* MarqueeProcessor::createEditor() { return new MarqueeEditor (*this); }
 void MarqueeProcessor::getStateInformation (juce::MemoryBlock& dest)
 {   // the song goes with the session. Saved presets leave it out (UserPresets.h)
-    if (auto xml = apvts.copyState().createXml()) { const auto now = getSong(); xml->setAttribute ("song", now.builtIn ? juce::String() : now.toText()); xml->setAttribute ("songName", now.name); xml->setAttribute ("songDemo", now.demo); xml->setAttribute ("songBeat", beat.load()); xml->setAttribute ("songBeatLevel", beatLevel.load()); xml->setAttribute ("songSwing", beatSwing.load()); xml->setAttribute ("songClick", click.load()); xml->setAttribute ("songScore", showScore.load()); if (now.written != nullptr) xml->setAttribute ("songWritten", score::packed (now)); copyXmlToBinary (*xml, dest); }
+    if (auto xml = apvts.copyState().createXml()) { const auto now = getSong(); xml->setAttribute ("song", now.builtIn ? juce::String() : now.toText()); xml->setAttribute ("songName", now.name); xml->setAttribute ("songDemo", now.demo); xml->setAttribute ("songBeat", beat.load()); xml->setAttribute ("songBeatLevel", beatLevel.load()); xml->setAttribute ("songSwing", beatSwing.load()); xml->setAttribute ("songClick", click.load()); xml->setAttribute ("songSync", clock.on.load()); xml->setAttribute ("songScore", showScore.load()); if (now.written != nullptr) xml->setAttribute ("songWritten", score::packed (now)); copyXmlToBinary (*xml, dest); }
 }
 void MarqueeProcessor::setStateInformation (const void* data, int size)
 {
@@ -350,8 +357,8 @@ void MarqueeProcessor::setStateInformation (const void* data, int size)
         Song s; const auto text = xml->getStringAttribute ("song");
         if (text.isEmpty()) { if (! getSong().builtIn) setSong (Song::moonlightSonata(), true); }
         else if (Song::fromText (text, xml->getStringAttribute ("songName"), s)) { score::unpack (xml->getStringAttribute ("songWritten"), s); s.demo = xml->getBoolAttribute ("songDemo"); setSong (std::move (s), true); }
-        beat = juce::jlimit (0, (int) beats().size() - 1, xml->getIntAttribute ("songBeat")); beatLevel = juce::jlimit (0.0f, 1.0f, (float) xml->getDoubleAttribute ("songBeatLevel", 0.7)); beatSwing = juce::jlimit (0.0f, 1.0f, (float) xml->getDoubleAttribute ("songSwing")); click = xml->getBoolAttribute ("songClick", true); showScore = xml->getBoolAttribute ("songScore");
-        for (auto* a : { "song", "songName", "songDemo", "songBeat", "songBeatLevel", "songSwing", "songClick", "songScore", "songWritten" }) xml->removeAttribute (a);
+        beat = juce::jlimit (0, (int) beats().size() - 1, xml->getIntAttribute ("songBeat")); beatLevel = juce::jlimit (0.0f, 1.0f, (float) xml->getDoubleAttribute ("songBeatLevel", 0.7)); beatSwing = juce::jlimit (0.0f, 1.0f, (float) xml->getDoubleAttribute ("songSwing")); click = xml->getBoolAttribute ("songClick", true); clock.on = xml->getBoolAttribute ("songSync"); showScore = xml->getBoolAttribute ("songScore");
+        for (auto* a : { "song", "songName", "songDemo", "songBeat", "songBeatLevel", "songSwing", "songClick", "songSync", "songScore", "songWritten" }) xml->removeAttribute (a);
     }
     apvts.replaceState (juce::ValueTree::fromXml (*xml));
 }

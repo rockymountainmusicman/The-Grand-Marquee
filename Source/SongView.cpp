@@ -10,7 +10,7 @@ namespace
     constexpr double steps[] { 0, 1, 0.5, 1.0 / 3, 0.25, 1.0 / 6, 0.125 };
 }
 
-SongView::SongView (MarqueeProcessor& p, const Fonts& f) : processor (p), fonts (f), music (f.title, f.label, { ink, cream, gold, red })
+SongView::SongView (MarqueeProcessor& p, const Fonts& f) : processor (p), fonts (f), handle (f), music (f.title, f.label, { ink, cream, gold, red })
 {
     setWantsKeyboardFocus (true); setTitle ("Piano roll");
     setTooltip ("Drag a note to move it, its right end to stretch it. Double-click the paper to add a note, or a note to remove it. Click the numbers on top to play from there");
@@ -22,9 +22,16 @@ SongView::SongView (MarqueeProcessor& p, const Fonts& f) : processor (p), fonts 
     button (fresh, "An empty song, at this tempo and with this beat. Press Play to play along with the beat", [this] { replace (Song::fresh (song.builtIn ? 100.0 : song.tempo(), beats()[(size_t) processor.beat.load()].beats)); });
     button (tidy, "Move the start of the chosen notes to the nearest line of the grid, or of all notes when none are chosen", [this] { tidyUp(); });
     button (click, "The click while you record. A beat takes its place. The count-in always clicks", [this] { processor.click = click.getToggleState(); }); click.setClickingTogglesState (true); click.setColour (juce::TextButton::buttonOnColourId, gold);
+    button (sync, "Plays the song with your DAW: at its tempo, in its place, and it starts and stops with it. The song begins at the start of the project. Off: the song keeps its own time", [this] { processor.clock.on = sync.getToggleState(); move(); }); sync.setClickingTogglesState (true); sync.setColour (juce::TextButton::buttonOnColourId, gold); sync.setVisible (processor.wrapperType != juce::AudioProcessor::wrapperType_Standalone);
     button (sheet, "The song as sheet music, or back to the paper roll. The music follows the playing. Click a note to play from there", [this] { showScore (! scoreShown); });
     button (load, "Open a MIDI file or a score (MusicXML). You can also drop one anywhere on the window", [this] { open(); });
     button (store, "Save the song as a MIDI file, for your DAW", [this] { save(); });
+    handle.setTooltip ("Drag this onto a track in your DAW: it carries the whole song as MIDI. DAW Sync goes off then, because the track plays it"); handle.setTitle ("Drag to DAW"); addAndMakeVisible (handle);
+    handle.onDrag = [this]
+    {   // once it is on a track the DAW plays it, so the song in here stops following: nobody wants to hear it twice
+        if (const auto f = carry(); f.existsAsFile()) juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, &handle, [safe = juce::Component::SafePointer<SongView> (this)]
+        { if (safe != nullptr && ! safe->getTopLevelComponent()->getScreenBounds().contains (juce::Desktop::getMousePosition())) { safe->processor.clock.on = false; safe->showSettings(); } });
+    };
     button (height, "More or less room for the notes", [this] { if (onHeight) onHeight(); });
     button (close, "Back to the marquee. The song keeps playing", [this] { if (onClose) onClose(); });
     button (closer, "Closer (or Ctrl and the mouse wheel)", [this] { if (scoreShown) music.setSpace (music.getSpace() * 1.15f); else zoom (1.4, paper().getCentreX()); }); button (farther, "Farther away", [this] { if (scoreShown) music.setSpace (music.getSpace() / 1.15f); else zoom (1 / 1.4, paper().getCentreX()); });
@@ -49,7 +56,7 @@ SongView::SongView (MarqueeProcessor& p, const Fonts& f) : processor (p), fonts 
     strip (swing, "Swing", "Makes the beat's off-beats come later: 0% is straight, 100% swings like a big band. Swing Band and Slow Rock always swing", "Swing ", [this] { processor.beatSwing = (float) swing.getValue() / 100; });
     tempo.setSliderStyle (juce::Slider::IncDecButtons); tempo.setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_Vertical); tempo.setRange (20, 300, 1); tempo.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 66, 26); tempo.setTitle ("Tempo"); tempo.setTooltip ("The song's tempo, saved in the MIDI file. Type a number, or drag the buttons up and down");
     tempo.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + " bpm"; }; tempo.setColour (juce::Slider::textBoxTextColourId, ink); tempo.setColour (juce::Slider::textBoxBackgroundColourId, cream); tempo.setColour (juce::Slider::textBoxOutlineColourId, ink);
-    tempo.onValueChange = [this] { if (juce::roundToInt (song.tempo()) == juce::roundToInt (tempo.getValue())) return; const auto was = song; song.setTempo (tempo.getValue()); keep (was); }; addAndMakeVisible (tempo);
+    tempo.onValueChange = [this] { if (led > 0 || juce::roundToInt (song.tempo()) == juce::roundToInt (tempo.getValue())) return; const auto was = song; song.setTempo (tempo.getValue()); keep (was); }; addAndMakeVisible (tempo);
     bar.setAutoHide (false); bar.addListener (this); bar.setColour (juce::ScrollBar::thumbColourId, red); bar.setColour (juce::ScrollBar::trackColourId, ink.withAlpha (0.4f)); addAndMakeVisible (bar);
     rec.setColour (juce::TextButton::buttonOnColourId, red.brighter (0.4f)); fetch();
     music.setTooltip ("Click a note to play from there. The wheel turns the pages, with Ctrl it comes closer"); music.onSeek = [this] (double beat) { if (! processor.isRecording()) { processor.playFrom (beat); move(); } }; music.onZoom = [this] (float by) { music.setSpace (music.getSpace() * std::exp (by)); }; addChildComponent (music);
@@ -74,7 +81,7 @@ void SongView::fetch()
     song = processor.getSong(); version = processor.getSongVersion(); chosen.assign (song.notes.size(), false); undos.clear(); redos.clear(); back.setEnabled (false); doing = Doing::nothing; held = -1; fit(); showTouch(); showSettings();
 }
 void SongView::replace (Song other) { const auto was = song; processor.setSong (std::move (other), true); fetch(); undos.push_back (was); back.setEnabled (true); }
-void SongView::showSettings() { tempo.setValue (song.tempo(), juce::dontSendNotification); tempo.updateText(); beat.setSelectedId (processor.beat.load() + 1, juce::dontSendNotification); loud.setValue (processor.beatLevel.load() * 100, juce::dontSendNotification); swing.setValue (processor.beatSwing.load() * 100, juce::dontSendNotification); loud.updateText(); swing.updateText(); click.setToggleState (processor.click.load(), juce::dontSendNotification); }
+void SongView::showSettings() { tempo.setValue (led > 0 ? led : song.tempo(), juce::dontSendNotification); tempo.updateText(); beat.setSelectedId (processor.beat.load() + 1, juce::dontSendNotification); loud.setValue (processor.beatLevel.load() * 100, juce::dontSendNotification); swing.setValue (processor.beatSwing.load() * 100, juce::dontSendNotification); loud.updateText(); swing.updateText(); click.setToggleState (processor.click.load(), juce::dontSendNotification); sync.setToggleState (processor.clock.on.load(), juce::dontSendNotification); }
 void SongView::fit()
 {
     int low = 127, up = 0; for (const auto& n : song.notes) { low = juce::jmin (low, n.key); up = juce::jmax (up, n.key); } if (up < low) { low = 48; up = 72; }
@@ -94,6 +101,12 @@ void SongView::openFile (const juce::File& file)
     if (in.openedOk()) wrong = in.getTotalLength() > 16 * 1024 * 1024 ? juce::String ("This file is too big for me.") : score::MusicXml::isScore (file.getFileName()) ? score::readScore (in, file.getFileNameWithoutExtension(), fresh) : Song::read (in, file.getFileNameWithoutExtension(), fresh);
     if (wrong.isNotEmpty()) { trouble (wrong); return; } const bool isScore = fresh.written != nullptr;
     processor.setSong (std::move (fresh), true); fetch(); if (isScore) showScore (true);
+}
+juce::File SongView::carried() { return juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("The Grand Marquee"); }
+juce::File SongView::carry()
+{
+    if (song.notes.empty()) return {}; const auto name = juce::File::createLegalFileName (song.name).trim(); const auto file = carried().getChildFile ((name.isEmpty() ? juce::String ("Song") : name) + ".mid");
+    if (! carried().createDirectory() || ! file.deleteFile()) return {}; juce::FileOutputStream out (file); return out.openedOk() && song.write (out) ? file : juce::File();
 }
 void SongView::open()
 {
@@ -254,7 +267,8 @@ void SongView::move()
         else fetch();                                                                           // a session was loaded
     }
     const bool nowRecording = processor.isRecording(); if (nowRecording) { take = processor.getTake(); if (! scoreShown) repaint(); } else take.clear();
-    if (nowRecording != wasRecording) { wasRecording = nowRecording; if (nowRecording) std::fill (chosen.begin(), chosen.end(), false); rec.setToggleState (nowRecording, juce::dontSendNotification); showTouch(); for (auto* c : std::initializer_list<juce::Component*> { &tempo, &fresh, &load, &store, &moonlight, &tidy }) c->setEnabled (! nowRecording); back.setEnabled (! nowRecording && ! undos.empty()); }
+    if (nowRecording != wasRecording) { wasRecording = nowRecording; if (nowRecording) std::fill (chosen.begin(), chosen.end(), false); rec.setToggleState (nowRecording, juce::dontSendNotification); showTouch(); for (auto* c : std::initializer_list<juce::Component*> { &tempo, &fresh, &load, &store, &moonlight, &tidy, &handle }) c->setEnabled (! nowRecording); back.setEnabled (! nowRecording && ! undos.empty()); }
+    if (const double t = processor.clock.tempo(); ! juce::approximatelyEqual (t, led)) { led = t; showSettings(); } tempo.setEnabled (! nowRecording && led <= 0);          // while the DAW leads, this shows its tempo
     const bool now = processor.isRollPlaying(); if (const juce::String words = now ? "Stop" : "Play"; play.getButtonText() != words) play.setButtonText (words);
     const double at = now ? processor.rollPosition() : processor.startsFrom(); const auto p = paper();
     if (now && doing == Doing::nothing && (at > left + p.getWidth() / wide * 0.96 || at < left)) look (at - p.getWidth() / wide * 0.04, top);      // turn the page
@@ -265,9 +279,15 @@ void SongView::setTall (bool t) { tall = t; height.setButtonText (t ? "Shorter" 
 void SongView::resized()
 {
     int at = 12; auto low = [&] (juce::Component& c, int w, int gap = 5) { c.setBounds (at, getHeight() - 36, w, 26); at += w + gap; };
-    low (tempo, 122); low (beat, 118); low (loud, 86); low (swing, 92); low (click, 50, 18); low (grid, 92); low (tidy, 48); low (touch, 88, 18); low (farther, 26); low (closer, 26, 10); bar.setBounds (at, getHeight() - 30, getWidth() - at - 14, 14);
+    low (tempo, 122); low (beat, 118); low (loud, 86); low (swing, 92); low (click, 50); if (sync.isVisible()) low (sync, 78, 14); else at += 13; low (grid, 92); low (tidy, 48); low (touch, 88, 18); low (farther, 26); low (closer, 26, 10); bar.setBounds (at, getHeight() - 30, getWidth() - at - 14, 14);
     int x = getWidth() - 12; auto place = [&] (juce::Component& c, int w) { x -= w; c.setBounds (x, 9, w, 26); x -= 5; };
-    place (close, 58); place (height, 64); place (store, 86); place (load, 86); place (moonlight, 84); place (fresh, 50); place (sheet, 58); place (back, 54); play.setBounds (12, 9, 58, 26); rec.setBounds (75, 9, 66, 26); music.setBounds (paper().withTop (toolbar).withLeft (paper().getX() - names).toNearestInt()); fit();
+    place (close, 58); place (height, 64); place (handle, 112); place (store, 86); place (load, 86); place (moonlight, 84); place (fresh, 50); place (sheet, 58); place (back, 54); play.setBounds (12, 9, 58, 26); rec.setBounds (75, 9, 66, 26); music.setBounds (paper().withTop (toolbar).withLeft (paper().getX() - names).toNearestInt()); fit();
+}
+void Handle::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (1); g.setColour (gold.withMultipliedAlpha (isEnabled() ? 1.0f : 0.45f)); g.fillRoundedRectangle (r, 5); g.setColour (ink); g.drawRoundedRectangle (r, 5, 1.6f);
+    for (int i = 0; i < 2; ++i) for (int j = 0; j < 3; ++j) g.fillRect (r.getX() + 8 + (float) i * 5, r.getY() + 6.5f + (float) j * 5, 2.4f, 2.4f);          // something to hold on to
+    g.setFont (Fonts::of (fonts.label, 15)); g.drawText ("Drag to DAW", r.withTrimmedLeft (18), juce::Justification::centred, false);
 }
 void SongView::paint (juce::Graphics& g)
 {

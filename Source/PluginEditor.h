@@ -92,7 +92,7 @@ public:
     void step (float seconds);                                      // moves the picture on (the timer does this, and the tests)
     void showSong (bool shown, bool tall = false);                  // the paper roll, in front of the sign
     marquee::SongView& getSongView() { return roll; }
-    bool isInterestedInFileDrag (const juce::StringArray& f) override { return f.size() == 1 && marquee::SongView::opens (f[0]); }
+    bool isInterestedInFileDrag (const juce::StringArray& f) override { return f.size() == 1 && marquee::SongView::opens (f[0]) && ! juce::File (f[0]).isAChildOf (marquee::SongView::carried()); }
     void filesDropped (const juce::StringArray& f, int, int) override { if (isInterestedInFileDrag (f)) { showSong (true, rollTall); roll.openFile (juce::File (f[0])); } }
     static constexpr int baseW = 1100, baseH = 798;
 
