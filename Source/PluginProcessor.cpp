@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "bookends/BookendsStrip.h"
 
 using namespace marquee;
 
@@ -47,7 +48,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MarqueeProcessor::createLayo
 }
 
 MarqueeProcessor::MarqueeProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)), juce::Thread ("Marquee"), apvts (*this, nullptr, "STATE", createLayout())
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)), juce::Thread ("Marquee"), apvts (*this, nullptr, "STATE", umberfield::Bookends::with (createLayout()))
 {
     choice = { apvts.getRawParameterValue ("first"), apvts.getRawParameterValue ("second") };
     for (auto* s : order) knobs.push_back (apvts.getRawParameterValue (s));
@@ -64,6 +65,7 @@ bool MarqueeProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 
 void MarqueeProcessor::prepareToPlay (double rate, int)
 {
+    bookends.prepare (rate);
     stopThread (4000);
     const bool sameRate = juce::exactlyEqual (rate, fs) && ready[0] >= 0;
     fs = rate; show.prepare (rate); box.prepare (rate); both.ensureSize (4096); mine.ensureSize (4096); pressed.ensureSize (4096);
@@ -273,6 +275,7 @@ void MarqueeProcessor::transposeMine()
 
 void MarqueeProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
+    const auto bookended = bookends.around (buffer);
     juce::ScopedNoDenormals noDenormals;
     const int total = buffer.getNumSamples(), outs = buffer.getNumChannels(); if (outs == 0 || total == 0) return;
     buffer.clear();
@@ -344,13 +347,14 @@ void MarqueeProcessor::applyPreset (int i)
 }
 void MarqueeProcessor::choosePiano (int slot, int which) { setTo (apvts, slot == 0 ? "first" : "second", (float) juce::jlimit (0, numPianos - 1, which)); }
 
-juce::AudioProcessorEditor* MarqueeProcessor::createEditor() { return new MarqueeEditor (*this); }
+juce::AudioProcessorEditor* MarqueeProcessor::createEditor() { return umberfield::withBookends (new MarqueeEditor (*this), apvts); }
 void MarqueeProcessor::getStateInformation (juce::MemoryBlock& dest)
 {   // the song goes with the session. Saved presets leave it out (UserPresets.h)
     if (auto xml = apvts.copyState().createXml()) { const auto now = getSong(); xml->setAttribute ("song", now.builtIn ? juce::String() : now.toText()); xml->setAttribute ("songName", now.name); xml->setAttribute ("songDemo", now.demo); xml->setAttribute ("songBeat", beat.load()); xml->setAttribute ("songBeatLevel", beatLevel.load()); xml->setAttribute ("songSwing", beatSwing.load()); xml->setAttribute ("songClick", click.load()); xml->setAttribute ("songSync", clock.on.load()); xml->setAttribute ("songScore", showScore.load()); if (now.written != nullptr) xml->setAttribute ("songWritten", score::packed (now)); copyXmlToBinary (*xml, dest); }
 }
 void MarqueeProcessor::setStateInformation (const void* data, int size)
 {
+    bookends.off();   // songs from before Bookends open without it
     auto xml = getXmlFromBinary (data, size); if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
     if (xml->hasAttribute ("song"))
     {

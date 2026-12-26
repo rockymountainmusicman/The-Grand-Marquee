@@ -6,6 +6,7 @@
 #include "dsp/Transposer.h"
 #include "Song.h"
 #include "HostClock.h"
+#include "bookends/Bookends.h"
 
 // The Grand Marquee: a granular acoustic piano without samples. The engine is dsp/Show.h and the pianos are worked out in
 // dsp/Strings.h. A background thread works out a newly chosen piano and hands it to the audio thread, which never waits.
@@ -37,6 +38,7 @@ public:
     void setStateInformation (const void*, int) override;
 
     juce::AudioProcessorValueTreeState apvts;
+    umberfield::Bookends bookends { *this, apvts, umberfield::Bookends::Place::behind };   // the pedal's booster and Fetzer Valve, after the instrument
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
     int getNumPresets() const;
