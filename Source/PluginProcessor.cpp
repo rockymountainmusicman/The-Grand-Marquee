@@ -347,7 +347,8 @@ void MarqueeProcessor::applyPreset (int i)
 }
 void MarqueeProcessor::choosePiano (int slot, int which) { setTo (apvts, slot == 0 ? "first" : "second", (float) juce::jlimit (0, numPianos - 1, which)); }
 
-juce::AudioProcessorEditor* MarqueeProcessor::createEditor() { return umberfield::withBookends (new MarqueeEditor (*this), apvts); }
+MarqueeEditor* MarqueeProcessor::createPanel() { return new MarqueeEditor (*this); }
+juce::AudioProcessorEditor* MarqueeProcessor::createEditor() { return umberfield::withBookends (createPanel(), apvts); }
 void MarqueeProcessor::getStateInformation (juce::MemoryBlock& dest)
 {   // the song goes with the session. Saved presets leave it out (UserPresets.h)
     if (auto xml = apvts.copyState().createXml()) { const auto now = getSong(); xml->setAttribute ("song", now.builtIn ? juce::String() : now.toText()); xml->setAttribute ("songName", now.name); xml->setAttribute ("songDemo", now.demo); xml->setAttribute ("songBeat", beat.load()); xml->setAttribute ("songBeatLevel", beatLevel.load()); xml->setAttribute ("songSwing", beatSwing.load()); xml->setAttribute ("songClick", click.load()); xml->setAttribute ("songSync", clock.on.load()); xml->setAttribute ("songScore", showScore.load()); if (now.written != nullptr) xml->setAttribute ("songWritten", score::packed (now)); copyXmlToBinary (*xml, dest); }
